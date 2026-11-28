@@ -526,3 +526,81 @@ $("#tasksBody").addEventListener("click", async (e) => {
     catch (err) { toast(err.message); }
   }
 });
+
+// ---------------------------------------------------------------- Settings > Connectors (MCP servers; server.py, mcp.py)
+const conns = { list: [], current: null };
+async function showConnectors(id) {
+  try { conns.list = (await api("/api/connectors")).connectors || []; } catch (e) { toast(e.message); return; }
+  const pick = [id, conns.current, conns.list[0]?.id].find((x) => x && conns.list.some((c) => c.id === x));
+  editConnector(pick || null);
+}
+function renderConnList() {
+  $("#connList").innerHTML = conns.list.map((c) => {
+    const st = c.status || {}; const sub = !c.enabled ? "Off" : st.error ? "Couldn't start" : st.tools != null ? `${st.tools} tool${st.tools === 1 ? "" : "s"}` : c.type === "http" ? "Web address" : "Command";
+    return `<button class="skill-item ${c.id === conns.current ? "sel" : ""}" data-conn="${esc(c.id)}" type="button"><span class="av c${hashIndex(c.id, 4)}">${esc(initials(c.name))}</span><span class="tx"><div class="n">${esc(c.name)}</div><div class="d">${esc(sub)}</div></span></button>`;
+  }).join("") || '<div class="skill-list-note">No connectors yet. Add one, or paste the JSON from an MCP server\'s documentation.</div>';
+}
+const linesOf = (v) => v.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+function editConnector(id) {
+  conns.current = id; const c = conns.list.find((x) => x.id === id) || { name: "", type: "stdio", command: "", args: [], env: {}, url: "", headers: {}, trust: "ask", trusted: false, enabled: true };
+  $("#connName").value = c.name; $("#connType").value = c.type || "stdio"; $("#connCommand").value = c.command || ""; $("#connArgs").value = (c.args || []).join("\n");
+  $("#connEnv").value = Object.entries(c.env || {}).map(([k, v]) => `${k}=${v}`).join("\n"); $("#connUrl").value = c.url || "";
+  $("#connHeaders").value = Object.entries(c.headers || {}).map(([k, v]) => `${k}: ${v}`).join("\n");
+  $("#connTrust").value = c.trust || "ask"; $("#connTrusted").checked = Boolean(c.trusted); $("#connEnabled").checked = c.enabled !== false;
+  $("#connDelete").disabled = !id; $("#connTest").disabled = !id; showConnKind(); renderConnList();
+  const st = c.status || {};
+  $("#connStatus").innerHTML = st.error ? `<div class="menu-note">${esc(st.error)}</div>` : id ? '<div class="help">Test starts it and lists its tools.</div>' : "";
+}
+function showConnKind() { const http = $("#connType").value === "http"; $("#connHttp").hidden = !http; $("#connStdio").hidden = http; }
+function connBody() {
+  const pairs = (text, sep) => Object.fromEntries(linesOf(text).map((l) => { const i = l.indexOf(sep); return i > 0 ? [l.slice(0, i).trim(), l.slice(i + 1).trim()] : [l, ""]; }));
+  return { id: conns.current || undefined, name: $("#connName").value.trim(), type: $("#connType").value, command: $("#connCommand").value.trim(), args: linesOf($("#connArgs").value),
+           env: pairs($("#connEnv").value, "="), url: $("#connUrl").value.trim(), headers: pairs($("#connHeaders").value, ":"),
+           trust: $("#connTrust").value, trusted: $("#connTrusted").checked, enabled: $("#connEnabled").checked };
+}
+async function saveConnector() {
+  const body = connBody(); const wasNew = !body.id;
+  try {
+    const r = await api("/api/connectors", { method: "POST", body: JSON.stringify(body) }); conns.list = r.connectors;
+    if (wasNew) conns.current = conns.list.at(-1)?.id;
+    await refreshConnectorNames(); editConnector(conns.current); toast("Connector saved");
+  } catch (e) { toast(e.message); }
+}
+async function testConnector() {
+  if (!conns.current) return; const b = $("#connTest"); b.disabled = true; b.textContent = "Starting…";
+  $("#connStatus").innerHTML = '<div class="help">Starting the server and asking for its tools. The first start can take a minute (npx may download it).</div>';
+  try {
+    const r = await api("/api/connectors/test", { method: "POST", body: JSON.stringify({ id: conns.current }) });
+    $("#connStatus").innerHTML = r.ok
+      ? `<div class="conn-ok">${ic("check", "sm")}Connected${r.server?.name ? ` to ${esc(r.server.name)}` : ""}: ${r.tools.length} tool${r.tools.length === 1 ? "" : "s"}</div>`
+        + `<div class="conn-tools">${r.tools.map((t) => `<div><b class="mono">${esc(t.name)}</b>${t.readOnly ? ' <span class="chip">read-only</span>' : ""}<span class="help">${esc(t.description)}</span></div>`).join("")}</div>`
+      : `<div class="menu-note">${esc(r.error)}</div>${(r.log || []).length ? `<pre class="proc-out">${esc(r.log.join("\n"))}</pre>` : ""}`;
+    conns.list = (await api("/api/connectors")).connectors || conns.list; renderConnList();
+  } catch (e) { $("#connStatus").innerHTML = `<div class="menu-note">${esc(e.message)}</div>`; }
+  finally { b.disabled = false; b.textContent = "Test"; }
+}
+async function refreshConnectorNames() { try { state.config = await api("/api/config"); } catch { /* keep the old list */ } }
+$("#connList").addEventListener("click", (e) => { const b = e.target.closest("[data-conn]"); if (b) editConnector(b.dataset.conn); });
+$("#connNew").addEventListener("click", () => { editConnector(null); $("#connName").focus(); });
+$("#connType").addEventListener("change", showConnKind);
+$("#connSave").addEventListener("click", saveConnector); $("#connTest").addEventListener("click", testConnector);
+$("#connDelete").addEventListener("click", async () => {
+  const c = conns.list.find((x) => x.id === conns.current); if (!c || !confirm(`Delete the ${c.name} connector? Chats that use it lose its tools.`)) return;
+  try { conns.list = (await api("/api/connectors/delete", { method: "POST", body: JSON.stringify({ id: c.id }) })).connectors; conns.current = null; await refreshConnectorNames(); showConnectors(); } catch (e) { toast(e.message); }
+});
+$("#connImport").addEventListener("click", () => { const box = $("#connJsonBox"); box.hidden = !box.hidden; if (!box.hidden) $("#connJson").focus(); });
+$("#connJsonCancel").addEventListener("click", () => { $("#connJsonBox").hidden = true; });
+$("#connJsonGo").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/connectors/import", { method: "POST", body: JSON.stringify({ json: $("#connJson").value }) });
+    conns.list = r.connectors; conns.current = conns.list.at(-1)?.id; $("#connJsonBox").hidden = true; $("#connJson").value = "";
+    await refreshConnectorNames(); editConnector(conns.current); toast(`Added ${r.added.join(", ")}. Press Test to start it.`);
+  } catch (e) { toast(e.message); }
+});
+// Connector checklists (Session settings, Session defaults)
+function connectorChecks(box, on) {
+  const list = state.config.connectorList || [];
+  $(box).innerHTML = list.map((c) => `<label class="skill-check"><span>${esc(c.name)}<span class="d">${c.enabled ? "" : "Off in Connectors"}</span></span><input type="checkbox" data-connector="${esc(c.id)}" ${on.includes(c.id) ? "checked" : ""}></label>`).join("")
+    || '<span class="help">No connectors yet. Add them in Settings &gt; Connectors.</span>';
+}
+const checkedConnectors = (box) => [...document.querySelectorAll(`${box} [data-connector]`)].filter((x) => x.checked).map((x) => x.dataset.connector);

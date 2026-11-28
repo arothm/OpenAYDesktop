@@ -1,3 +1,23 @@
+# Open AY Desktop 1.20.0
+
+## New: MCP connectors
+**Settings > Connectors** adds Model Context Protocol servers, which give chats more tools: GitHub, databases, Slack, a file system, or your own.
+- **A command on this PC** (most servers, e.g. `npx -y @modelcontextprotocol/server-github`) or **a web address** with headers such as a bearer token.
+- **Add from JSON:** paste the `{"mcpServers": {...}}` block that most servers document.
+- **Test** starts the server and lists its tools, or shows why it couldn't start.
+- Turn connectors on per chat in **Session settings**, or for every new chat in **Session defaults**; subtasks get their parent's.
+- **Approvals:** read-only tools run without asking (and in Plan mode); others ask in Manual approve and Auto edits unless the connector is set to Don't ask; Bypass never asks.
+- What a connector returns counts as web content unless you mark it trusted. Tokens show as •••• in Settings and never reach the model.
+
+Not yet: servers that need a browser sign-in (OAuth), and MCP resources and prompts.
+
+## Verification
+- 266 automated tests (12 new), with a test MCP server over stdio and over HTTP.
+- A live check in the window: adding a server from JSON, Test, and turning it on for a chat.
+- The packaged-app smoke test.
+
+---
+
 # Open AY Desktop 1.19.1
 
 ## Fixed

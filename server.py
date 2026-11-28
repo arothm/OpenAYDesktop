@@ -28,6 +28,7 @@ import commands  # noqa: E402
 import context_budget  # noqa: E402
 import diagnostics  # noqa: E402
 import pty_win  # noqa: E402
+import mcp  # noqa: E402
 import gittools  # noqa: E402
 import projects  # noqa: E402
 import undo  # noqa: E402
@@ -43,7 +44,7 @@ import skills
 import web
 
 APP_NAME = "Open AY Desktop"
-APP_VERSION = "1.19.1"
+APP_VERSION = "1.20.0"
 APP_SLUG = "open-ay-desktop"
 REPOSITORY = "arothm/OpenAYDesktop"
 RELEASES_URL = "https://github.com/%s/releases/latest" % REPOSITORY
@@ -68,6 +69,7 @@ DEFAULT_CONFIG = {"apiKey": "", "defaultModel": "", "think": "default",
                   "diagnostics": True,
                   "chatMessages": False,  # main chats may message each other (list_chats, message_chat)
                   "browserTools": True,   # main chats get the browser pane tools (browser_open, browser_read, ...)
+                  "connectors": [],       # MCP servers (Settings > Connectors; see mcp.py and the connector functions)
                   "notifications": True}  # Electron: a desktop notification when a reply finishes or needs approval  # record anonymous diagnostics on this PC (Settings > Diagnostics; never sent anywhere)  # what new chats start with: {"capabilities": {...}, "skills": [...]}; see session_defaults
 LIMIT_RANGES = {"dailyTokenLimit": (0, 10_000_000_000), "chatTokenLimit": (0, 10_000_000_000), "maxConcurrentRuns": (1, 20), "maxSteps": (0, 10_000)}
 VENDOR_FILES = {
@@ -142,7 +144,8 @@ def api_key(cfg):
 
 
 def public_config(cfg):
-    out = {k: v for k, v in cfg.items() if k != "apiKey"}
+    out = {k: v for k, v in cfg.items() if k not in ("apiKey", "connectors")}  # connectors (with their secrets masked): /api/connectors
+    out["connectorList"] = [{"id": c["id"], "name": c["name"], "enabled": c.get("enabled", True)} for c in connectors(cfg)]
     key = cfg.get("apiKey", "")
     out["hasApiKey"] = bool(key) or bool(os.environ.get("OLLAMA_API_KEY"))
     out["apiKeyHint"] = ("\u2026" + key[-4:]) if len(key) > 8 else ""
@@ -191,7 +194,7 @@ def save_chat(chat_id, chat):
 
 
 # Changed only through validated endpoints or by the server itself (untrusted/webUrls are set by runs).
-SERVER_OWNED = ("folders", "capabilities", "title", "skills", "untrusted", "webUrls", "projectId", "compaction", "tasks")
+SERVER_OWNED = ("folders", "capabilities", "title", "skills", "untrusted", "webUrls", "projectId", "compaction", "tasks", "connectors")
 
 
 def save_browser_chat(chat_id, incoming):
@@ -234,13 +237,14 @@ def update_permissions(chat_id, body):
             if "capabilities" in body:
                 chat["capabilities"] = capabilities.stored(chat.get("capabilities"), capabilities.clean_capabilities(body["capabilities"]))
             if "skills" in body: chat["skills"] = skills.valid_ids(skills_root(), body["skills"])
+            if "connectors" in body: chat["connectors"] = valid_connector_ids(body["connectors"])
             if "projectId" in body:
                 if body["projectId"]: chat["projectId"] = projects.get_project(data_root(), body["projectId"])["id"]
                 else: chat.pop("projectId", None)
         except (capabilities.CapabilityError, skills.SkillError, projects.ProjectError) as e:
             raise ValueError(str(e))
         chat["updated"] = int(time.time() * 1000); save_chat(chat_id, chat)
-    return {"folders": chat.get("folders", []), "capabilities": chat["capabilities"], "skills": chat.get("skills", []),
+    return {"folders": chat.get("folders", []), "capabilities": chat["capabilities"], "skills": chat.get("skills", []), "connectors": chat.get("connectors", []),
             "projectId": chat.get("projectId"), "policy": capabilities.policy(chat)}
 
 
@@ -458,6 +462,155 @@ class Browser:
 BROWSER = Browser()
 
 
+# MCP connectors (Settings > Connectors; see mcp.py) ------------------------------------------------------
+
+MAX_CONNECTORS = 30
+MASK = "••••"
+_mcp_names = {}  # tool name offered to the model -> (connector id, the server's tool name, read-only)
+
+
+def connectors(cfg=None):
+    items = (cfg or load_config()).get("connectors")
+    return [c for c in items if isinstance(c, dict) and c.get("id")] if isinstance(items, list) else []
+
+
+def connector(cid, cfg=None):
+    c = next((c for c in connectors(cfg) if c["id"] == cid), None)
+    if c is None: raise ValueError("No such connector.")
+    return c
+
+
+def _masked(values):
+    return {k: (MASK + v[-4:] if len(v) > 8 else MASK) for k, v in (values or {}).items()}
+
+
+def public_connectors(cfg=None):
+    out = []
+    for c in connectors(cfg):
+        p = {k: v for k, v in c.items() if k not in ("env", "headers")}
+        p["env"], p["headers"] = _masked(c.get("env")), _masked(c.get("headers"))
+        p["status"] = mcp.status(c["id"])
+        out.append(p)
+    return out
+
+
+def _pairs(value, what, key_re):
+    if value in (None, ""): return {}
+    if not isinstance(value, dict) or len(value) > 50: raise ValueError("%s must be a list of name and value pairs." % what)
+    out = {}
+    for k, v in value.items():
+        k, v = str(k).strip(), str(v)
+        if not re.match(key_re, k) or len(v) > 4000 or "\n" in v: raise ValueError("Invalid %s: %s" % (what.lower(), k))
+        out[k] = v
+    return out
+
+
+def clean_connector(body, existing=None):
+    """Validate a connector from Settings. Masked values (unchanged secrets) keep what was saved."""
+    old = existing or {}
+    name = " ".join(str(body.get("name") or "").split())[:40]
+    if not name: raise ValueError("Give the connector a name.")
+    kind = body.get("type") if body.get("type") in ("stdio", "http") else "stdio"
+    c = {"id": old.get("id") or "k" + secrets.token_hex(5), "name": name, "type": kind,
+         "enabled": body.get("enabled") is not False, "trust": body.get("trust") if body.get("trust") in ("ask", "allow") else "ask",
+         "trusted": body.get("trusted") is True}
+    if kind == "stdio":
+        command = str(body.get("command") or "").strip()
+        if not command or len(command) > 500 or "\n" in command: raise ValueError("Enter the command that starts the server, e.g. npx.")
+        args = body.get("args") or []
+        if not isinstance(args, list) or len(args) > 60 or any(len(str(a)) > 2000 for a in args): raise ValueError("Too many or too long arguments.")
+        c.update(command=command, args=[str(a) for a in args])
+        env = _pairs(body.get("env"), "Environment", r"^[A-Za-z_][A-Za-z0-9_]{0,99}$")
+        c["env"] = {k: (old.get("env", {}).get(k, "") if v.startswith(MASK) else v) for k, v in env.items()}
+    else:
+        url = str(body.get("url") or "").strip()
+        if not re.match(r"^https?://[^\s]+$", url) or len(url) > 2000: raise ValueError("Enter the server's http:// or https:// address.")
+        c["url"] = url
+        headers = _pairs(body.get("headers"), "Headers", r"^[A-Za-z0-9-]{1,100}$")
+        c["headers"] = {k: (old.get("headers", {}).get(k, "") if v.startswith(MASK) else v) for k, v in headers.items()}
+    return c
+
+
+def save_connector(body):
+    with _lock:
+        cfg = load_config(); items = connectors(cfg)
+        old = next((c for c in items if c["id"] == body.get("id")), None) if body.get("id") else None
+        if body.get("id") and old is None: raise ValueError("No such connector.")
+        c = clean_connector(body, old)
+        if old is None and len(items) >= MAX_CONNECTORS: raise ValueError("You can have at most %d connectors." % MAX_CONNECTORS)
+        cfg["connectors"] = [c if x["id"] == c["id"] else x for x in items] if old else items + [c]
+        save_config(cfg)
+    if not c["enabled"]: mcp.forget(c["id"])
+    return c
+
+
+def delete_connector(cid):
+    with _lock:
+        cfg = load_config(); cfg["connectors"] = [c for c in connectors(cfg) if c["id"] != cid]; save_config(cfg)
+    mcp.forget(cid)
+
+
+def import_connectors(text):
+    """Add connectors from the JSON most MCP servers document: {"mcpServers": {"name": {"command", "args", "env"} | {"url", "headers"}}}."""
+    try: data = json.loads(text)
+    except ValueError as e: raise ValueError("That isn't valid JSON: %s" % e)
+    servers = data.get("mcpServers") or data.get("servers") or data if isinstance(data, dict) else None
+    if not isinstance(servers, dict) or not servers: raise ValueError('Paste JSON like {"mcpServers": {"name": {"command": "npx", "args": [...]}}}.')
+    added = []
+    for name, spec in servers.items():
+        if not isinstance(spec, dict): continue
+        body = {"name": name, "type": "http" if spec.get("url") else "stdio", "command": spec.get("command"), "args": spec.get("args") or [],
+                "env": spec.get("env") or {}, "url": spec.get("url"), "headers": spec.get("headers") or {}}
+        added.append(save_connector(body)["name"])
+    if not added: raise ValueError("No servers found in that JSON.")
+    return added
+
+
+def test_connector(cid):
+    c = connector(cid)
+    s = mcp.server_for(c, APP_VERSION)
+    s.tools = None  # list them afresh
+    try: tools = s.list_tools()
+    except mcp.MCPError as e: return {"ok": False, "error": str(e), "log": list(s.log)[-8:]}
+    return {"ok": True, "tools": [{"name": t["name"], "description": str(t.get("description") or "")[:300], "readOnly": mcp.read_only(t)} for t in tools],
+            "server": (s.info.get("serverInfo") or {})}
+
+
+def valid_connector_ids(ids):
+    if not isinstance(ids, list): raise ValueError("connectors must be a list.")
+    known = {c["id"] for c in connectors()}
+    return [i for i in dict.fromkeys(str(x) for x in ids) if i in known]
+
+
+def mcp_tool_specs(chat, plan=False):
+    """The tools of the connectors this chat has on (servers start on first use), and notes about any that failed."""
+    specs, notes = [], []
+    wanted = set(chat.get("connectors") or [])
+    for c in connectors():
+        if c["id"] not in wanted or not c.get("enabled", True): continue
+        try: tools = mcp.server_for(c, APP_VERSION).list_tools()
+        except mcp.MCPError as e: notes.append("The %s connector is unavailable: %s" % (c["name"], str(e)[:200])); continue
+        prefix = "mcp_%s_" % mcp.slug(c["name"], 16)
+        for t in tools:
+            ro = mcp.read_only(t)
+            if plan and not ro: continue
+            name = re.sub(r"[^A-Za-z0-9_-]", "_", prefix + str(t["name"]))[:64]
+            _mcp_names[name] = (c["id"], t["name"], ro)
+            schema = t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {}
+            schema = dict(schema, type="object"); schema.setdefault("properties", {})
+            desc = " ".join(str(t.get("description") or t.get("title") or t["name"]).split())[:400]
+            specs.append({"type": "function", "function": {"name": name, "description": "[%s] %s" % (c["name"], desc), "parameters": schema}})
+    return specs, notes
+
+
+def mcp_tool(name):
+    """(connector, the server's tool name, read-only) for a tool name offered to the model."""
+    if name not in _mcp_names: raise ToolError("That connector tool isn't available any more.")
+    cid, tool, ro = _mcp_names[name]
+    try: return connector(cid), tool, ro
+    except ValueError: raise ToolError("That connector was removed.")
+
+
 def chat_messages_on():
     return load_config().get("chatMessages") is True
 
@@ -481,7 +634,9 @@ def session_defaults(cfg=None):
     caps = capabilities.stored(capabilities.DEFAULT_POLICY, valid)
     ids = saved.get("skills") if isinstance(saved.get("skills"), list) else []
     root = skills_root()
-    return {"capabilities": caps, "skills": [i for i in dict.fromkeys(ids) if isinstance(i, str) and skills.exists(root, i)]}
+    known = {c["id"] for c in connectors()}
+    conn = [i for i in (saved.get("connectors") if isinstance(saved.get("connectors"), list) else []) if i in known]
+    return {"capabilities": caps, "skills": [i for i in dict.fromkeys(ids) if isinstance(i, str) and skills.exists(root, i)], "connectors": conn}
 
 
 def clean_session_defaults(value):
@@ -491,7 +646,7 @@ def clean_session_defaults(value):
         caps = capabilities.stored(capabilities.DEFAULT_POLICY, capabilities.clean_capabilities(value.get("capabilities") or {}))
         ids = skills.valid_ids(skills_root(), value.get("skills") or [])
     except (capabilities.CapabilityError, skills.SkillError) as e: raise ValueError(str(e))
-    return {"capabilities": caps, "skills": ids}
+    return {"capabilities": caps, "skills": ids, "connectors": valid_connector_ids(value.get("connectors") or [])}
 
 
 def create_chat(body):
@@ -508,6 +663,7 @@ def create_chat(body):
     chat = {"title": title, "model": model, "created": now, "updated": now, "messages": [],
             "folders": folders, "capabilities": defaults["capabilities"]}
     if defaults["skills"]: chat["skills"] = defaults["skills"]
+    if defaults["connectors"]: chat["connectors"] = defaults["connectors"]
     if body.get("projectId"):  # a chat in a project starts with the project's folders, permissions and skills
         try: project = projects.get_project(data_root(), body["projectId"])
         except projects.ProjectError as e: raise ValueError(str(e))
@@ -536,7 +692,8 @@ def create_subtask_chat(parent_id, title, model=None):
     now = int(time.time() * 1000); chat_id = "c" + secrets.token_hex(7)
     child = {"title": title, "model": model or parent.get("model"), "created": now, "updated": now, "messages": [],
              "parentId": parent_id, "folders": [dict(f) for f in parent.get("folders") or []],
-             "capabilities": capabilities.child_capabilities(parent), "skills": list(parent.get("skills") or [])}
+             "capabilities": capabilities.child_capabilities(parent), "skills": list(parent.get("skills") or []),
+             "connectors": list(parent.get("connectors") or [])}
     if parent.get("projectId"): child["projectId"] = parent["projectId"]
     if parent.get("untrusted"):  # a child of an untrusted chat starts untrusted
         child["untrusted"] = dict(parent["untrusted"]); child["webUrls"] = list(parent.get("webUrls") or [])
@@ -958,6 +1115,10 @@ def tool_specs(cfg, plan=False):
                         {"model": s, "reason": {"type": "string", "description": "Quote what the user asked"}}, ["model", "reason"]))
     if plan:
         specs = [x for x in specs if x["function"]["name"] in READ_ONLY_TOOLS]
+    if cfg.get("connectors"):
+        extra, notes = mcp_tool_specs(cfg, plan)
+        specs.extend(extra)
+        if notes: where = (where + " " if where else "") + " ".join(notes)
     return specs, where
 
 
@@ -1539,6 +1700,7 @@ class Handler(BaseHTTPRequestHandler):
             cfg = load_config(); out = usage_summary()
             out["limits"] = {k: cfg.get(k, DEFAULT_CONFIG[k]) for k in LIMIT_RANGES}; self._json(out)
         elif p == "/api/activity": self._json(ENGINE.activity())
+        elif p == "/api/connectors": self._json({"connectors": public_connectors()})
         elif p == "/api/terminals":
             chat_id = (parse_qs(urlsplit(self.path).query).get("chatId") or [""])[0]
             self._json({"terminals": [t.info() for t in pty_win.for_chat(chat_id)], "available": pty_win.available()})
@@ -1735,6 +1897,17 @@ class Handler(BaseHTTPRequestHandler):
                 else: return self._json({"error": "not found"}, 404)
                 self._json({"ok": True})
             except (pty_win.TerminalError, ValueError) as e: self._json({"error": str(e)}, 400)
+        elif p == "/api/connectors":
+            try: save_connector(body); self._json({"connectors": public_connectors()})
+            except ValueError as e: self._json({"error": str(e)}, 400)
+        elif p == "/api/connectors/delete":
+            delete_connector(str(body.get("id") or "")); self._json({"connectors": public_connectors()})
+        elif p == "/api/connectors/test":
+            try: self._json(test_connector(str(body.get("id") or "")))
+            except ValueError as e: self._json({"error": str(e)}, 400)
+        elif p == "/api/connectors/import":
+            try: added = import_connectors(str(body.get("json") or "")); self._json({"added": added, "connectors": public_connectors()})
+            except ValueError as e: self._json({"error": str(e)}, 400)
         elif p == "/api/processes/stop":
             try: process_stop(body.get("chatId", ""), body.get("name", "")); self._json({"ok": True})
             except ToolError as e: self._json({"error": str(e)}, 400)
@@ -1826,7 +1999,7 @@ class Handler(BaseHTTPRequestHandler):
         elif p == "/api/shutdown":  # used by the Electron shell when you quit
             with _jobs_lock:
                 for job in _jobs.values(): job.cancel.set()
-            stop_all_processes(); pty_win.close_all()
+            stop_all_processes(); pty_win.close_all(); mcp.stop_all()
             self._json({"ok": True, "stopped": ENGINE.stop_all(wait=5)})
             if _httpd: threading.Thread(target=_httpd.shutdown, daemon=True).start()
         elif p == "/api/pick-folder":
@@ -1927,7 +2100,7 @@ def exit_with_stdin(httpd):
     except (OSError, ValueError):
         pass
     ENGINE.stop_all(wait=5)
-    stop_all_processes(); pty_win.close_all()
+    stop_all_processes(); pty_win.close_all(); mcp.stop_all()
     httpd.shutdown()
 
 

@@ -688,7 +688,7 @@ async function addFiles(files) {
 }
 
 // Settings and updates
-const SET_TITLES = { secConn: "Connection", secDefaults: "Session defaults", secLimits: "Usage & limits", secMemory: "Memory", secCmds: "Commands", secSkills: "Skills", secProjects: "Projects",
+const SET_TITLES = { secConn: "Connection", secDefaults: "Session defaults", secLimits: "Usage & limits", secMemory: "Memory", secCmds: "Commands", secSkills: "Skills", secConnectors: "Connectors", secProjects: "Projects",
   secSchedules: "Scheduled tasks", secActivity: "Activity", secDiag: "Diagnostics", secKeys: "Shortcuts", secTrash: "Trash", secUpdates: "App & updates" };
 const CONFIG_TABS = new Set(["secConn", "secDefaults", "secLimits", "secMemory", "secCmds", "secUpdates"]);  // saved with "Save changes"
 function openSettings(tab, opts) {
@@ -751,6 +751,7 @@ function showSettingsSection(id, opts = {}) {
   clearInterval(activityTimer);
   if (id === "secSkills") loadSkills().then(() => { if (!skillsUi.current) editSkill(null); });
   else if (id === "secProjects") showProjects(opts.project);
+  else if (id === "secConnectors") showConnectors();
   else if (id === "secSchedules") showSchedules();
   else if (id === "secActivity") { renderActivity.seen = false; renderActivity(); activityTimer = setInterval(renderActivity, 2000); }
   else if (id === "secTrash") renderTrash();
@@ -801,7 +802,7 @@ const MODE_NAMES = { manual: "Manual", auto: "Auto edits", bypass: "Bypass" };
 const MODE_ICONS = { manual: "shield", auto: "edit", bypass: "bolt" };
 function sessionDefaults() {
   const d = state.config.sessionDefaults || {};
-  return { capabilities: { ...DEFAULT_CAPABILITIES, ...(d.capabilities || {}) }, skills: d.skills || [] };
+  return { capabilities: { ...DEFAULT_CAPABILITIES, ...(d.capabilities || {}) }, skills: d.skills || [], connectors: d.connectors || [] };
 }
 function modeOf(caps) { return ["manual", "auto", "bypass"].includes(caps?.mode) ? caps.mode : caps?.editMode === "auto" ? "auto" : "manual"; }
 function currentMode() { return state.chat ? modeOf(state.chat.capabilities) : (state.draftMode || modeOf(sessionDefaults().capabilities)); }
@@ -825,6 +826,7 @@ $("#modeMenu").addEventListener("click", async (e) => {
 function fillDefaults() {
   const d = sessionDefaults(); state.defaultsLoaded = false;
   setRadio("defMode", modeOf(d.capabilities)); document.querySelector('#secDefaults [data-cap="webSearch"]').checked = Boolean(d.capabilities.webSearch);
+  connectorChecks("#defConnectors", d.connectors);
   $("#defSkills").innerHTML = '<span class="help">Loading skills…</span>';
   api("/api/skills").then((r) => {
     const on = new Set(d.skills);
@@ -835,13 +837,15 @@ function fillDefaults() {
 }
 function readDefaults() {
   return { capabilities: { mode: getRadio("defMode"), webSearch: document.querySelector('#secDefaults [data-cap="webSearch"]').checked },
-           skills: [...document.querySelectorAll("#defSkills [data-skill]")].filter((x) => x.checked).map((x) => x.dataset.skill) };
+           skills: [...document.querySelectorAll("#defSkills [data-skill]")].filter((x) => x.checked).map((x) => x.dataset.skill),
+           connectors: checkedConnectors("#defConnectors") };
 }
 // "Use defaults" in Session settings fills in the defaults; nothing changes until Save
 function useSessionDefaults() {
   const d = sessionDefaults();
   setRadio("sessionMode", modeOf(d.capabilities)); $("#webSearch").checked = Boolean(d.capabilities.webSearch);
   const on = new Set(d.skills); document.querySelectorAll("#sessionSkills [data-skill]").forEach((x) => { x.checked = on.has(x.dataset.skill); });
+  document.querySelectorAll("#sessionConnectors [data-connector]").forEach((x) => { x.checked = d.connectors.includes(x.dataset.connector); });
   toast("Defaults filled in. Save to apply them to this chat.");
 }
 
@@ -861,6 +865,7 @@ function openSession() {
   }
   $("#sessionProject").innerHTML = '<option value="">No project</option>' + state.projects.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
   $("#sessionProject").value = state.chat.projectId && state.projects.some((p) => p.id === state.chat.projectId) ? state.chat.projectId : "";
+  connectorChecks("#sessionConnectors", state.chat.connectors || []);
   $("#sessionSkills").innerHTML = '<span class="help">Loading skills…</span>';
   api("/api/skills").then((r) => {
     const on = new Set(state.chat?.skills || []);
@@ -884,7 +889,7 @@ async function saveSession() {
       const result = await api("/api/session/rename", { method: "POST", body: JSON.stringify({ chatId: state.chat.id, title }) });
       state.chat.title = result.title; setTitle(result.title);
     }
-    const changes = { capabilities: c, projectId: $("#sessionProject").value || null }; if (document.querySelector("#sessionSkills [data-skill]")) changes.skills = skillIds;
+    const changes = { capabilities: c, projectId: $("#sessionProject").value || null, connectors: checkedConnectors("#sessionConnectors") }; if (document.querySelector("#sessionSkills [data-skill]")) changes.skills = skillIds;
     await savePermissions(state.chat, changes); await loadChats(); updateModeBtn();
     $("#sessionBack").classList.remove("open"); toast("Session settings saved");
   } catch (e) { toast(e.message); }
@@ -1061,7 +1066,7 @@ function renderFolderList() {
 // through /api/session/permissions, and the window shows what the server actually stored.
 async function savePermissions(chat, changes) {
   const r = await api("/api/session/permissions", { method: "POST", body: JSON.stringify({ chatId: chat.id, ...changes }) });
-  chat.folders = r.folders; chat.capabilities = r.capabilities; chat.skills = r.skills; chat.projectId = r.projectId; if (state.chat === chat) updateSubtitle(); return r;
+  chat.folders = r.folders; chat.capabilities = r.capabilities; chat.skills = r.skills; chat.connectors = r.connectors; chat.projectId = r.projectId; if (state.chat === chat) updateSubtitle(); return r;
 }
 async function foldersChanged() {
   renderFolderList(); updateFolderBtn(); if (!state.chat) return; const chat = state.chat;

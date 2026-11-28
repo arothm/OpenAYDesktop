@@ -835,3 +835,12 @@ body.resizing iframe, body.resizing webview { pointer-events: none; }
 .browser-view { position: absolute; inset: 0; width: 100%; height: 100%; display: flex; }  /* Electron's <webview> must stay flex, or its page stays 150px tall */
 .proc-out { margin: -2px 0 8px; max-height: 220px; overflow: auto; padding: 8px 10px; border-radius: 8px; background: var(--code); font: 11.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .task-run .help.mono { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 1.20 connectors */
+.conn-json { padding: 0 20px 12px; display: grid; gap: 8px; }
+.conn-json textarea { width: 100%; }
+.conn-status { margin: 6px 0 10px; }
+.conn-ok { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--green); margin-bottom: 6px; }
+.conn-tools { display: grid; gap: 6px; max-height: 260px; overflow: auto; padding: 8px 10px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); }
+.conn-tools > div { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: 12.5px; }
+.conn-tools .help { flex-basis: 100%; margin: 0; }

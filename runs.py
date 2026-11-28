@@ -1425,6 +1425,36 @@ class Run:
         text += "\n\nText:\n" + (result.get("text") or "(empty)")
         return text[:24_000]
 
+    # ------------------------------------------------------------ MCP connectors (mcp.py)
+    def mcp_tool(self, idx, name, args):
+        """Call a connector's tool. Outside Bypass, tools the server doesn't mark read-only ask first (unless the connector
+        is set to never ask); results count as web content unless the connector is marked trusted."""
+        srv = self.srv
+        import mcp
+        c, tool, ro = srv.mcp_tool(name)
+        self.update(idx, display="%s · %s" % (c["name"], tool))
+        pol = capabilities.policy(srv.saved_tool_config(self.chat_id))
+        if pol["mode"] != "bypass" and not ro and c.get("trust") != "allow":
+            self.ask(idx, {"title": "Let %s do this?" % c["name"], "detail": "Tool: %s\nArguments: %s" % (tool, json.dumps(args, ensure_ascii=False)[:1500]),
+                           "why": "A connector tool can change things in the service or on this PC. Set the connector to never ask in Settings > Connectors."},
+                     "The user didn't allow this connector call.")
+        try:
+            result = mcp.server_for(c, srv.APP_VERSION).call(tool, args)
+        except mcp.MCPError as e:
+            raise srv.ToolError(str(e))
+        text, images, failed = mcp.result_parts(result)
+        if not c.get("trusted"):
+            flag = srv.mark_untrusted(self.chat_id, "connector: %s" % c["name"][:100], [])
+            with self.lock:
+                self.chat["untrusted"] = flag
+                self.publish({"type": "untrusted", "untrusted": flag})
+        if images and "vision" in (srv.model_info(self.chat["model"]).get("capabilities") or []):
+            self.pending_images.extend(images[:4])
+            text += "\n[%d image(s) follow]" % min(len(images), 4)
+        if failed:
+            raise srv.ToolError(text or "The connector reported an error.")
+        return text or "(no output)"
+
     def update_tasks(self, idx, args):
         """The model's task list for this work, shown in the window's Tasks pane (the whole list each time)."""
         items = args.get("tasks")
@@ -1715,7 +1745,7 @@ class Run:
         undo.set_context(self.chat_id, self.run_id)  # file changes made now are journaled for "Undo this reply"
         gittools.set_cancel(self.cancelled)  # Git calls end as soon as Stop is pressed
         try:
-            if self.plan and name not in srv.READ_ONLY_TOOLS:
+            if self.plan and name not in srv.READ_ONLY_TOOLS and not (name in srv._mcp_names and srv._mcp_names[name][2]):
                 raise srv.ToolError("Plan mode: nothing can be changed yet. Finish the plan; the user will ask you to carry it out.")
             if name in srv.REVIEWED_TOOLS:
                 chat = srv.saved_tool_config(self.chat_id)
@@ -1771,6 +1801,8 @@ class Run:
                 out = self.read_terminal(idx, args)
             elif name.startswith("browser_"):
                 out = self.browser_tool(idx, name, args)
+            elif name.startswith("mcp_"):
+                out = self.mcp_tool(idx, name, args)
             elif name == "list_chats":
                 out = self.list_other_chats(idx)
             elif name == "message_chat":

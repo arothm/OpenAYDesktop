@@ -3,7 +3,7 @@
 A lightweight desktop chat app for **Ollama Cloud**. It runs as an **Electron** desktop app, with a local Python 3 server (standard library only) doing the work. It can also still open in an Edge or Chrome app window without Electron. There is no frontend framework or build step for the interface itself.
 
 - **Application:** Open AY Desktop
-- **Version:** 1.19.1
+- **Version:** 1.20.0
 - **Repository:** https://github.com/arothm/OpenAYDesktop
 - **Ollama connection:** direct to https://ollama.com, using an Ollama API key
 
@@ -127,6 +127,19 @@ Web pages are written by strangers and can contain text aimed at steering the mo
 - **You decide when to trust it again.** In Session settings, the notice lists what the chat read, and **Trust this chat again** clears the mark. The web content stays in the conversation.
 
 With web search on, the chat opens any page without asking. A page address can carry information out of the chat (file contents written into a link, say), and the model could put private information into a search query; it's told not to, but the app can't check it. Turn on web search only for chats where that's acceptable.
+
+## Connectors (MCP)
+**Settings > Connectors** adds [Model Context Protocol](https://modelcontextprotocol.io) servers, which give chats more tools: GitHub, databases, Slack, a file system, or your own.
+- **A command on this PC** (most servers), for example command `npx`, arguments `-y` and `@modelcontextprotocol/server-github`, and environment `GITHUB_PERSONAL_ACCESS_TOKEN=…`. The app starts it when a chat first needs it and keeps it running until the app quits or you change it.
+- **A web address** (Streamable HTTP), with headers such as `Authorization: Bearer …`. Sign-in through a browser (OAuth) isn't supported yet; use a token.
+- **Add from JSON** takes the `{"mcpServers": {…}}` JSON that Claude, Cursor and most servers document; each server becomes a connector.
+- **Test** starts the server and lists its tools (or shows why it couldn't start, with its error output).
+
+Turn connectors on per chat in **Session settings**, or for every new chat in **Settings > Session defaults**; subtasks get their parent's. Their tools reach the model as `mcp_<connector>_<tool>`; each enabled tool's description goes into every request, so turn on only what a chat needs.
+- **Approvals:** tools the server marks read-only run without asking (also in Plan mode, which offers only those). Other tools ask first in Manual approve and Auto edits, unless the connector is set to **Don't ask**; Bypass never asks.
+- **Web content:** what a connector returns counts as web content, like a web page, unless you mark the connector **trusted**.
+- **Secrets** (environment values and headers) are stored in `data/config.json` on this PC and show as `••••` in Settings; they're never sent to the model.
+- Images a tool returns reach models that can see images.
 
 ## Skills
 A skill is a set of instructions you write once and turn on per chat, for example how to review code or the style to write in. Open **Settings > Skills** to:
@@ -306,7 +319,7 @@ The installed app checks GitHub Releases at start and every 6 hours (Settings > 
 - **Top:** the chat's name, with a menu (rename, session settings, terminal and preview, delete), and on the right **Tasks** (with a count of replies running elsewhere) and **Export**.
 - **Side panel** (hidden until you open it): **Tasks** (Ctrl+T) shows the model's task list for this chat, this chat's subtasks, and replies running in other chats, with their steps, time and model and an **Open** button; **Terminal**, **Files**, **Preview** and **Browser**. Drag its left edge to resize it.
 - **Message box:** attach (paperclip), mode (**Act** or **Plan**), dictation (microphone) and send. Above it, the working line while a reply runs; under it, folders, the permission mode, the context gauge, **Compact**, tokens and the model.
-- **Settings** has one page per tab: Connection, Session defaults, Usage & limits, Memory, Commands, Skills, Projects, Scheduled tasks, Activity, Diagnostics, Trash, Shortcuts (every keyboard shortcut), and App & updates.
+- **Settings** has one page per tab: Connection, Session defaults, Usage & limits, Memory, Commands, Skills, Connectors, Projects, Scheduled tasks, Activity, Diagnostics, Trash, Shortcuts (every keyboard shortcut), and App & updates.
 - **Desktop notifications** (App & updates, on by default): when a reply finishes or needs your approval while you're in another chat or app, or the window is in the tray. Click one to open the chat. Subtasks notify only when they need you.
 - **Task list:** for work with several steps, the model keeps a short task list with `update_tasks`; it shows in the Tasks panel, and the working line says which task it's on.
 
@@ -345,6 +358,7 @@ On the first request for each asset, the server downloads its fixed HTTPS URL in
 - `documents.py` — text from PDF, Word, Excel, PowerPoint and text files.
 - `scheduler.py` — scheduled tasks.
 - `worktrees.py` — isolated subtasks in Git worktrees.
+- `mcp.py` — MCP connectors: a JSON-RPC client for stdio and Streamable HTTP servers (tools/list, tools/call).
 - `pty_win.py` — real terminals: a shell in a Windows pseudo console (ConPTY) through ctypes, streamed to `terminal.html` (xterm.js).
 - `diagnostics.py` — local anonymous diagnostics: the event recorder (numbers and fixed names only) and the summary for Settings > Diagnostics.
 - `capabilities.py` — session permission policy, file management, trash and versions.
