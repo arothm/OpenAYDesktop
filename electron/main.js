@@ -62,6 +62,10 @@ async function start() {
   ipcMain.handle("update-state", () => updates.state);
   ipcMain.handle("background", (_e, opts) => setBackground(opts || {}));
   ipcMain.handle("notify", (_e, n) => notify(n || {}));
+  ipcMain.handle("browser-exec", (e, id, op, args) => {
+    if (!win || e.sender !== win.webContents) throw new Error("Not allowed.");
+    return browserExec(id, String(op), args);
+  });
   try {
     origin = (DEV && (await findRunningServer())) || (await startServer());
     createWindow();
@@ -141,9 +145,11 @@ function createWindow() {
     width: 1200, height: 820, minWidth: 720, minHeight: 520, title: "Open AY Desktop", icon: ICON,
     show: false, backgroundColor: nativeTheme.shouldUseDarkColors ? "#0E0F12" : "#F7F8FA", autoHideMenuBar: true,
     // backgroundThrottling off: hidden in the tray, the page still notices replies finishing (desktop notifications)
-    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
+    // webviewTag: the side panel's browser pane (guests are locked down in guardWebviews)
+    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, webviewTag: true },
   });
   win.removeMenu();
+  guardWebviews(win.webContents);
   const external = (url) => { if (/^https:\/\//i.test(url)) shell.openExternal(url); };
   win.webContents.setWindowOpenHandler(({ url }) => { external(url); return { action: "deny" }; });
   win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith(origin + "/")) { e.preventDefault(); external(url); } });
@@ -354,6 +360,91 @@ function dictate() {
   });
 }
 
+// ---------------------------------------------------------------- the browser pane (a <webview> in the side panel)
+// The page asks for one with webviewTag; every guest is locked down here (no preload, no Node, sandboxed, its own
+// session with no permissions) and may only show http(s) pages. The model's browser tools reach it through
+// browserExec: the window long-polls the app's server for a command and hands it to this code, which runs it in
+// the guest and sends back the result.
+const BROWSER_PARTITION = "persist:openay-browser";
+const consoleLogs = new Map();  // guest webContents id -> recent console messages
+
+function guardWebviews(contents) {
+  contents.on("will-attach-webview", (e, prefs, params) => {
+    delete prefs.preload; delete prefs.preloadURL;
+    Object.assign(prefs, { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, backgroundThrottling: false });
+    params.partition = BROWSER_PARTITION;
+    if (params.src && !/^(https?:|about:blank)/i.test(params.src)) e.preventDefault();
+  });
+  contents.on("did-attach-webview", (_e, guest) => {
+    guest.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) guest.loadURL(url); return { action: "deny" }; });  // pop-ups open in place
+    guest.on("will-navigate", (e, url) => { if (!/^https?:/i.test(url)) e.preventDefault(); });
+    const logs = []; consoleLogs.set(guest.id, logs);
+    guest.on("console-message", (ev) => {
+      const level = ev.level || "log"; const msg = ev.message || "";
+      logs.push(`[${level}] ${String(msg).slice(0, 500)}${ev.lineNumber ? ` (line ${ev.lineNumber})` : ""}`); if (logs.length > 100) logs.shift();
+    });
+    guest.on("destroyed", () => consoleLogs.delete(guest.id));
+  });
+  session.fromPartition(BROWSER_PARTITION).setPermissionRequestHandler((_wc, _perm, allow) => allow(false));
+}
+
+const SNAPSHOT = `(() => {
+  const vis = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; };
+  document.querySelectorAll("[data-oay-ref]").forEach((e) => e.removeAttribute("data-oay-ref"));
+  const sel = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[role=switch],[contenteditable=""],[contenteditable=true],[onclick]';
+  const els = []; let n = 0;
+  for (const el of document.querySelectorAll(sel)) {
+    if (els.length >= 150 || !vis(el)) continue;
+    n++; el.setAttribute("data-oay-ref", String(n));
+    const tag = el.tagName.toLowerCase(); const type = (el.getAttribute("type") || "").toLowerCase();
+    const label = (el.getAttribute("aria-label") || el.innerText || (type !== "password" ? el.value : "") || el.placeholder || el.title || el.getAttribute("name") || el.alt || "").replace(/\\s+/g, " ").trim().slice(0, 80);
+    const role = el.getAttribute("role") || (tag === "a" ? "link" : tag === "input" ? (type || "text") + " field" : tag);
+    const href = tag === "a" ? (el.getAttribute("href") || "").slice(0, 80) : "";
+    els.push("[" + n + "] " + role + (label ? ": " + label : "") + (href ? " -> " + href : "") + (el.disabled ? " (disabled)" : "") + (el.checked ? " (checked)" : ""));
+  }
+  const text = (document.body ? document.body.innerText : "").replace(/\\n{3,}/g, "\\n\\n").slice(0, 8000);
+  return { url: location.href, title: document.title, elements: els, text };
+})()`;
+
+function guestFor(id) {
+  const wc = require("electron").webContents.fromId(Number(id));
+  if (!wc || wc.isDestroyed() || wc.getType() !== "webview" || !win || wc.hostWebContents !== win.webContents) throw new Error("The browser pane isn't ready.");
+  return wc;
+}
+function settle(wc, ms = 600) {
+  return new Promise((resolve) => setTimeout(() => {
+    if (!wc.isLoading()) return resolve();
+    const t = setTimeout(resolve, 10000); wc.once("did-stop-loading", () => { clearTimeout(t); resolve(); });
+  }, ms));
+}
+async function browserExec(id, op, args) {
+  const wc = guestFor(id); args = args || {};
+  const ref = (r) => `document.querySelector('[data-oay-ref="${Number(r) || 0}"]')`;
+  if (op === "open") {
+    const url = String(args.url || "");
+    if (!/^https?:\/\//i.test(url)) throw new Error("Only http:// and https:// pages can be opened.");
+    try { await wc.loadURL(url); } catch (e) { throw new Error(`Couldn't open ${url}: ${e.code || e.message}${/localhost|127\.0\.0\.1/.test(url) ? " (is the server running?)" : ""}`); }
+    await settle(wc, 300);
+  } else if (op === "click") {
+    const r = await wc.executeJavaScript(`(() => { const el = ${ref(args.ref)}; if (!el) return "missing"; el.scrollIntoView({ block: "center" }); el.focus && el.focus(); el.click(); return "ok"; })()`);
+    if (r === "missing") throw new Error(`No control [${args.ref}] on the page now. Use browser_read for the current refs.`);
+    await settle(wc);
+  } else if (op === "type") {
+    const r = await wc.executeJavaScript(`(() => { const el = ${ref(args.ref)}; if (!el) return "missing"; el.scrollIntoView({ block: "center" }); el.focus(); if (el.select) el.select(); return "ok"; })()`);
+    if (r === "missing") throw new Error(`No field [${args.ref}] on the page now. Use browser_read for the current refs.`);
+    await wc.insertText(String(args.text || ""));
+    if (args.submit) { for (const type of ["keyDown", "char", "keyUp"]) wc.sendInputEvent({ type, keyCode: type === "char" ? "\r" : "Enter" }); await settle(wc); }
+  } else if (op === "screenshot") {
+    let img = await wc.capturePage(); const { width } = img.getSize();
+    if (width > 1280) img = img.resize({ width: 1280 });
+    return { url: wc.getURL(), image: img.toJPEG(75).toString("base64") };
+  } else if (op === "console") {
+    return { url: wc.getURL(), messages: (consoleLogs.get(wc.id) || []).slice(-40) };
+  } else if (op !== "read") throw new Error("Unknown browser command.");
+  const snap = await wc.executeJavaScript(SNAPSHOT);
+  return snap;
+}
+
 // A desktop notification for a reply that finished or needs approval; clicking it opens that chat
 function notify({ title, body, chatId }) {
   if (!Notification.isSupported()) return false;
@@ -378,6 +469,17 @@ async function smokeReport() {
   const page = await win.webContents.executeJavaScript(
     "JSON.stringify({ title: document.title, bridge: Boolean(window.openay && window.openay.isElectron), node: typeof require })");
   const apiInfo = await info(origin);
-  process.stdout.write(`SMOKE ${JSON.stringify({ origin, ownServer: Boolean(server), python: pythonUsed, page: JSON.parse(page), server: apiInfo })}\n`);
+  // The browser pane: create the view in the side panel, open one of the app's own pages, read its controls
+  let browser;
+  try {
+    browser = await win.webContents.executeJavaScript(`(async () => {
+      togglePanel(true); setTab("browser"); const wv = await ensureBrowser();
+      const opened = await window.openay.browserExec(wv.getWebContentsId(), "open", { url: location.origin + "/terminal.html" });
+      const read = await window.openay.browserExec(wv.getWebContentsId(), "read", {});
+      let blocked = ""; try { await window.openay.browserExec(wv.getWebContentsId(), "open", { url: "file:///C:/Windows/win.ini" }); } catch (e) { blocked = "refused"; }
+      return { url: opened.url, title: read.title, hasText: typeof read.text === "string", file: blocked };
+    })()`);
+  } catch (e) { browser = { error: String(e.message || e) }; }
+  process.stdout.write(`SMOKE ${JSON.stringify({ origin, ownServer: Boolean(server), python: pythonUsed, page: JSON.parse(page), server: apiInfo, browser })}\n`);
   quit();
 }

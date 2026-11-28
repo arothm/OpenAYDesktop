@@ -1,7 +1,7 @@
 {
   "name": "open-ay-desktop",
   "productName": "Open AY Desktop",
-  "version": "1.18.0",
+  "version": "1.19.0",
   "description": "Desktop chat for Ollama Cloud models",
   "author": "arothm",
   "homepage": "https://github.com/arothm/OpenAYDesktop",
@@ -34,6 +34,9 @@
           "context_budget.py",
           "capabilities.py",
           "diagnostics.py",
+          "pty_win.py",
+          "terminal.html",
+          "terminal.js",
           "session_actions.py",
           "skills.py",
           "web.py",

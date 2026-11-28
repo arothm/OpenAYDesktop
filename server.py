@@ -27,6 +27,7 @@ import capabilities  # noqa: E402
 import commands  # noqa: E402
 import context_budget  # noqa: E402
 import diagnostics  # noqa: E402
+import pty_win  # noqa: E402
 import gittools  # noqa: E402
 import projects  # noqa: E402
 import undo  # noqa: E402
@@ -42,7 +43,7 @@ import skills
 import web
 
 APP_NAME = "Open AY Desktop"
-APP_VERSION = "1.18.0"
+APP_VERSION = "1.19.0"
 APP_SLUG = "open-ay-desktop"
 REPOSITORY = "arothm/OpenAYDesktop"
 RELEASES_URL = "https://github.com/%s/releases/latest" % REPOSITORY
@@ -66,16 +67,21 @@ DEFAULT_CONFIG = {"apiKey": "", "defaultModel": "", "think": "default",
                   "sessionDefaults": {},
                   "diagnostics": True,
                   "chatMessages": False,  # main chats may message each other (list_chats, message_chat)
+                  "browserTools": True,   # main chats get the browser pane tools (browser_open, browser_read, ...)
                   "notifications": True}  # Electron: a desktop notification when a reply finishes or needs approval  # record anonymous diagnostics on this PC (Settings > Diagnostics; never sent anywhere)  # what new chats start with: {"capabilities": {...}, "skills": [...]}; see session_defaults
 LIMIT_RANGES = {"dailyTokenLimit": (0, 10_000_000_000), "chatTokenLimit": (0, 10_000_000_000), "maxConcurrentRuns": (1, 20), "maxSteps": (0, 10_000)}
 VENDOR_FILES = {
+    "xterm.js": {"url": "https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js", "type": "application/javascript; charset=utf-8"},
+    "xterm.css": {"url": "https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css", "type": "text/css; charset=utf-8"},
+    "xterm-addon-fit.js": {"url": "https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js", "type": "application/javascript; charset=utf-8"},
     "marked.min.js": {"url": "https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js", "type": "application/javascript; charset=utf-8"},
     "purify.min.js": {"url": "https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js", "type": "application/javascript; charset=utf-8"},
     "highlight.min.js": {"url": "https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js", "type": "application/javascript; charset=utf-8"},
     "github-dark.min.css": {"url": "https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css", "type": "text/css; charset=utf-8"},
     "github.min.css": {"url": "https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css", "type": "text/css; charset=utf-8"},
 }
-LOCAL_FILES = {"/app.js": ("app.js", "application/javascript; charset=utf-8"), "/features.js": ("features.js", "application/javascript; charset=utf-8"),
+LOCAL_FILES = {"/terminal.js": ("terminal.js", "application/javascript; charset=utf-8"),
+               "/app.js": ("app.js", "application/javascript; charset=utf-8"), "/features.js": ("features.js", "application/javascript; charset=utf-8"),
                "/styles.css": ("styles.css", "text/css; charset=utf-8")}
 MAX_VENDOR_BYTES = 2_000_000
 MAX_REQUEST_BYTES = 100_000_000
@@ -291,6 +297,167 @@ def diag(_event, **fields):
     except Exception: pass  # noqa: BLE001
 
 
+# Terminals, background processes, the Files pane and the browser pane (1.19) --------------------------------
+
+def command_env():
+    """The environment commands and terminals get: the app's own, without the Ollama key."""
+    env = dict(os.environ); env.pop("OLLAMA_API_KEY", None); return env
+
+
+def terminal_folder(chat, wanted=None):
+    """Where a new terminal starts: the folder asked for if the chat shares it, else its first shared folder, else home."""
+    roots = folder_roots(chat)
+    if wanted:
+        path = os.path.realpath(str(wanted))
+        if any(os.path.normcase(path) == os.path.normcase(r["path"]) for r in roots): return path
+    return roots[0]["path"] if roots else os.path.expanduser("~")
+
+
+_processes = {}            # chat id -> {name: commands.Job}
+_processes_lock = threading.Lock()
+MAX_PROCESSES = 5          # per chat
+PROCESS_TIMEOUT = 12 * 3600
+
+
+def process_start(chat_id, plan, name):
+    name = re.sub(r"[^A-Za-z0-9 _.-]", "", str(name or "")).strip()[:40] or os.path.basename(plan["exe"]).split(".")[0]
+    with _processes_lock:
+        mine = _processes.setdefault(chat_id, {})
+        for n, job in list(mine.items()):
+            if job.done and n != name: mine.pop(n)  # forget finished ones, keep the list short
+        if name in mine and not mine[name].done:
+            raise ToolError('A process called "%s" is already running. Stop it first, or use another name.' % name)
+        if sum(1 for j in mine.values() if not j.done) >= MAX_PROCESSES:
+            raise ToolError("At most %d background processes can run in a chat. Stop one first." % MAX_PROCESSES)
+        job = commands.Job(dict(plan, timeout=PROCESS_TIMEOUT)); job.name = name
+        mine[name] = job
+    return name, job
+
+
+def process_job(chat_id, name):
+    job = (_processes.get(chat_id) or {}).get(str(name or ""))
+    if job is None: raise ToolError('No background process called "%s" in this chat.' % name)
+    return job
+
+
+def process_stop(chat_id, name):
+    job = process_job(chat_id, name); job.cancel.set(); return job
+
+
+def process_list(chat_id):
+    out = []
+    for name, job in list((_processes.get(chat_id) or {}).items()):
+        p = job.poll(10 ** 12)
+        out.append({"name": name, "line": p["line"], "cwd": p["cwd"], "done": p["done"], "seconds": p["seconds"], "result": p["result"] if p["done"] else None})
+    return out
+
+
+def stop_all_processes():
+    for jobs in list(_processes.values()):
+        for job in list(jobs.values()): job.cancel.set()
+
+
+FILES_MAX_READ = 2_000_000
+
+
+def _files_chat(chat_id):
+    chat = saved_tool_config(chat_id)
+    if not folder_roots(chat): raise ValueError("This chat shares no folders.")
+    return chat
+
+
+def files_list(chat_id, path=""):
+    """The Files pane: a chat's shared folders, or one folder's entries (folders first)."""
+    chat = _files_chat(chat_id)
+    if not path:
+        return {"path": "", "entries": [{"name": r["path"], "path": r["path"], "dir": True, "write": r["write"]} for r in folder_roots(chat)]}
+    full = capabilities.resolve(chat, path)
+    if not os.path.isdir(full): raise ValueError("Not a folder: %s" % full)
+    entries = []
+    with os.scandir(full) as it:
+        for e in it:
+            if e.name in (".git", "node_modules", "__pycache__") and e.is_dir(follow_symlinks=False): continue
+            try: entries.append({"name": e.name, "path": e.path, "dir": e.is_dir(follow_symlinks=False), "size": 0 if e.is_dir(follow_symlinks=False) else e.stat().st_size})
+            except OSError: continue
+    entries.sort(key=lambda x: (not x["dir"], x["name"].lower()))
+    writable = True
+    try: capabilities.resolve(chat, os.path.join(full, "x"), write=True)
+    except capabilities.CapabilityError: writable = False
+    return {"path": full, "entries": entries[:2000], "truncated": len(entries) > 2000, "write": writable}
+
+
+def files_read(chat_id, path):
+    chat = _files_chat(chat_id); full = capabilities.resolve(chat, path)
+    if not os.path.isfile(full): raise ValueError("Not a file: %s" % full)
+    size = os.path.getsize(full)
+    if size > FILES_MAX_READ: raise ValueError("This file is too big to open here (%s)." % "{:,} bytes".format(size))
+    with open(full, "rb") as f: data = f.read()
+    if b"\0" in data[:8000]: raise ValueError("This looks like a binary file.")
+    writable = True
+    try: capabilities.resolve(chat, full, write=True)
+    except capabilities.CapabilityError: writable = False
+    return {"path": full, "text": data.decode("utf-8", "replace"), "modified": os.path.getmtime(full), "write": writable}
+
+
+def files_write(chat_id, path, content, modified=None):
+    """Save from the Files pane (your edit): only inside folders with Allow edits; the earlier version goes to Trash.
+    Refused if the file changed since you opened it (modified), so a reply's edit isn't silently overwritten."""
+    if not isinstance(content, str) or len(content) > FILES_MAX_READ: raise ValueError("Nothing to save, or too much.")
+    with chat_lock(chat_id):
+        chat = load_chat(chat_id)
+    full = capabilities.resolve(chat, path, write=True)
+    if modified is not None and os.path.exists(full) and abs(os.path.getmtime(full) - float(modified)) > 0.001:
+        raise ValueError("The file changed since you opened it (perhaps a reply edited it). Reopen it, then edit again.")
+    capabilities.keep_version(chat, full)
+    atomic_write_text(full, content)
+    return {"path": full, "modified": os.path.getmtime(full)}
+
+
+class Browser:
+    """The bridge to the browser pane: a reply queues a command, the window (which long-polls /api/browser/next)
+    runs it in Electron and posts the result. One command at a time, app-wide."""
+    def __init__(self):
+        self.cond = threading.Condition(); self.pending = None; self.results = {}; self.last_poll = 0.0; self.busy = threading.Lock()
+        self.url = ""
+
+    def next_command(self, timeout):
+        end = time.time() + timeout
+        with self.cond:
+            self.last_poll = time.time()
+            while self.pending is None and time.time() < end:
+                self.cond.wait(max(0.0, end - time.time())); self.last_poll = time.time()
+            cmd, self.pending = self.pending, None
+            return cmd or {}
+
+    def result(self, body):
+        with self.cond:
+            self.results[str(body.get("id", ""))] = body; self.cond.notify_all()
+
+    def window_open(self):
+        return time.time() - self.last_poll < 40
+
+    def call(self, op, args, timeout=45, cancelled=None):
+        if not self.window_open():
+            raise ToolError("The browser pane needs the app's window open (it can be in the background, but not closed to the tray).")
+        with self.busy:
+            cid = secrets.token_hex(6)
+            with self.cond:
+                self.pending = {"id": cid, "op": op, "args": args}; self.cond.notify_all()
+                end = time.time() + timeout
+                while cid not in self.results and time.time() < end and not (cancelled and cancelled.is_set()):
+                    self.cond.wait(0.5)
+                r = self.results.pop(cid, None)
+                if self.pending and self.pending.get("id") == cid: self.pending = None
+        if r is None: raise ToolError("The browser didn't answer in time.")
+        if not r.get("ok"): raise ToolError(str(r.get("error") or "The browser couldn't do that."))
+        res = r.get("result") or {}
+        if isinstance(res, dict) and res.get("url"): self.url = str(res["url"])
+        return res
+
+
+BROWSER = Browser()
+
+
 def chat_messages_on():
     return load_config().get("chatMessages") is True
 
@@ -382,8 +549,12 @@ def children_of(chat_id):
 
 
 def delete_chat(chat_id):
-    """Delete a chat and its subtasks, stopping any running replies first."""
+    """Delete a chat and its subtasks, stopping any running replies, terminals and processes first."""
     chat_path(chat_id)
+    pty_win.close_chat(chat_id)
+    for name in list((_processes.get(chat_id) or {})):
+        try: process_stop(chat_id, name)
+        except ToolError: pass
     for child in children_of(chat_id):
         delete_chat(child)
     ENGINE.stop(chat_id, wait=10)
@@ -651,7 +822,7 @@ REVIEWED_TOOLS = ("write_file", "edit_file")
 
 READ_ONLY_TOOLS = {"list_directory", "read_file", "search_files", "web_search", "web_fetch", "git_status", "git_diff", "git_log",
                    "git_show", "git_branches", "gh_pr_list", "read_memory", "read_skill_file", "read_subtask",
-                   "update_tasks", "list_chats"}
+                   "update_tasks", "list_chats", "process_output", "read_terminal", "browser_open", "browser_read", "browser_console", "browser_screenshot"}
 
 
 def tool_specs(cfg, plan=False):
@@ -718,6 +889,10 @@ def tool_specs(cfg, plan=False):
                    {"repo": repo, "title": s, "body": s, "base": s}, ["repo", "title", "body"]),
             ])
     if roots and pol["commands"]:
+        specs.append(fn("start_process", "Start a long-running command in the background (a dev server, a watcher), same rules as run_command. "
+                        "Returns its first output.", {"command": s, "cwd": s, "name": {"type": "string", "description": "A short name, e.g. dev-server"}}, ["command"]))
+        specs.append(fn("process_output", "The latest output of a background process.", {"name": s, "lines": i}, ["name"]))
+        specs.append(fn("stop_process", "Stop a background process.", {"name": s}, ["name"]))
         allowed = load_config().get("allowedCommands") or []
         specs.append(fn("run_command", "Run one command (no shell: no &&, pipes or redirects) in a writable shared folder. "
                         + ("Commands run without asking." if pol["mode"] == "bypass" else "Every command needs the user's approval."
@@ -756,6 +931,18 @@ def tool_specs(cfg, plan=False):
     if skills.has_folders(skills_root(), cfg.get("skills")):
         specs.append(fn("read_skill_file", "Read a file from an enabled skill folder, by its path inside the skill. Path . lists the files.",
                         {"skill": {"type": "string", "description": "The skill's ID"}, "path": s, "start_line": i}, ["skill", "path"]))
+    if not cfg.get("parentId"):  # the user's terminal and the browser pane belong to main chats
+        if pty_win.for_chat(cfg.get("id") or ""):
+            specs.append(fn("read_terminal", "Read the latest output of the user's terminal tab in this chat (tab: 1 = first; default the last).",
+                            {"tab": i, "lines": i}, []))
+    if not cfg.get("parentId") and load_config().get("browserTools", True) is not False:
+        specs.append(fn("browser_open", "Open a page in the browser pane (your app on localhost, or a site when web search is on). Returns its text and controls.", {"url": s}, ["url"]))
+        specs.append(fn("browser_read", "The browser pane's current page: text and numbered controls.", {}, []))
+        specs.append(fn("browser_click", "Click a control on the page by its ref from browser_read.", {"ref": i}, ["ref"]))
+        specs.append(fn("browser_type", "Type into a field by its ref; submit=true presses Enter after.", {"ref": i, "text": s, "submit": b}, ["ref", "text"]))
+        specs.append(fn("browser_console", "Recent messages and errors from the page's console.", {}, []))
+        if "vision" in (model_info(cfg.get("model") or "").get("capabilities") or []):
+            specs.append(fn("browser_screenshot", "A screenshot of the browser pane, to check how the page looks.", {}, []))
     specs.append(fn("update_tasks", "Keep a short task list for multi-step work; the user sees it. Send the whole list each time, "
                     "marking each task pending, in_progress or done as you go.",
                     {"tasks": {"type": "array", "items": {"type": "object", "properties": {"title": s, "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}}}}},
@@ -1322,6 +1509,16 @@ class Handler(BaseHTTPRequestHandler):
         p = self.path.split("?")[0]
         if p in ("/", "/index.html"):
             with open(os.path.join(APP_DIR, "index.html"), "rb") as f: return self._bytes(f.read(), "text/html; charset=utf-8", csp=True)
+        if p == "/terminal.html":  # one terminal tab, framed by the window. xterm.js adds <style> elements, so this page
+            # (which shows only the terminal, never chat content) allows inline styles; the window itself doesn't.
+            with open(os.path.join(APP_DIR, "terminal.html"), "rb") as f: data = f.read()
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store"); self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                             "connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+            self.end_headers(); self.wfile.write(data); return
+        if p.startswith("/api/terminals/") and p.endswith("/stream"):
+            return self._terminal_stream(p.split("/")[3])
         if p in LOCAL_FILES:
             name, content_type = LOCAL_FILES[p]
             with open(os.path.join(APP_DIR, name), "rb") as f: return self._bytes(f.read(), content_type)
@@ -1342,6 +1539,26 @@ class Handler(BaseHTTPRequestHandler):
             cfg = load_config(); out = usage_summary()
             out["limits"] = {k: cfg.get(k, DEFAULT_CONFIG[k]) for k in LIMIT_RANGES}; self._json(out)
         elif p == "/api/activity": self._json(ENGINE.activity())
+        elif p == "/api/terminals":
+            chat_id = (parse_qs(urlsplit(self.path).query).get("chatId") or [""])[0]
+            self._json({"terminals": [t.info() for t in pty_win.for_chat(chat_id)], "available": pty_win.available()})
+        elif p == "/api/processes":
+            chat_id = (parse_qs(urlsplit(self.path).query).get("chatId") or [""])[0]
+            self._json({"processes": process_list(chat_id)})
+        elif p == "/api/processes/output":
+            q = parse_qs(urlsplit(self.path).query)
+            try: self._json(process_job((q.get("chatId") or [""])[0], (q.get("name") or [""])[0]).poll(int((q.get("since") or ["0"])[0] or 0)))
+            except (ToolError, ValueError) as e: self._json({"error": str(e)}, 400)
+        elif p == "/api/files/list":
+            q = parse_qs(urlsplit(self.path).query)
+            try: self._json(files_list((q.get("chatId") or [""])[0], (q.get("path") or [""])[0]))
+            except (ValueError, OSError, capabilities.CapabilityError) as e: self._json({"error": str(e)}, 400)
+        elif p == "/api/files/read":
+            q = parse_qs(urlsplit(self.path).query)
+            try: self._json(files_read((q.get("chatId") or [""])[0], (q.get("path") or [""])[0]))
+            except (ValueError, OSError, capabilities.CapabilityError) as e: self._json({"error": str(e)}, 400)
+        elif p == "/api/browser/next":  # the window asks for the model's next browser command (long poll)
+            self._json(BROWSER.next_command(25))
         elif p == "/api/balance":
             low, info, minimum = balance_low()
             self._json({"balance": info or balance(), "minimumUsd": minimum, "low": low})
@@ -1451,7 +1668,7 @@ class Handler(BaseHTTPRequestHandler):
                 if "contextBudget" in body:
                     if body["contextBudget"] not in context_budget.BUDGETS: return self._json({"error": "Unknown context budget."}, 400)
                     cfg["contextBudget"] = body["contextBudget"]
-                for k in ("autoUpdate", "quickEntry", "keepInTray", "startAtLogin", "diagnostics", "chatMessages", "notifications"):
+                for k in ("autoUpdate", "quickEntry", "keepInTray", "startAtLogin", "diagnostics", "chatMessages", "notifications", "browserTools"):
                     if k in body:
                         if not isinstance(body[k], bool): return self._json({"error": "%s must be true or false." % k}, 400)
                         cfg[k] = body[k]
@@ -1501,6 +1718,31 @@ class Handler(BaseHTTPRequestHandler):
                 refresh_running(chat_id)
                 self._json({"content": result, "title": chat["title"]})
             except (OSError, ValueError) as e: self._json({"error": str(e)}, 400)
+        elif p == "/api/terminals":
+            try:
+                chat = load_chat(body.get("chatId", ""))
+                cwd = terminal_folder(chat, body.get("cwd"))
+                t = pty_win.open_terminal(chat["id"], cwd, int(body.get("cols") or 100), int(body.get("rows") or 30), env=command_env())
+                self._json(t.info())
+            except (pty_win.TerminalError, ValueError, OSError) as e: self._json({"error": str(e)}, 400)
+        elif p.startswith("/api/terminals/") and p.count("/") == 4:
+            tid, action = p.split("/")[3], p.split("/")[4]
+            try:
+                t = pty_win.get(tid)
+                if action == "input": t.write(str(body.get("data") or "")[:100_000])
+                elif action == "resize": t.resize(int(body.get("cols") or 100), int(body.get("rows") or 30))
+                elif action == "close": pty_win.close(tid)
+                else: return self._json({"error": "not found"}, 404)
+                self._json({"ok": True})
+            except (pty_win.TerminalError, ValueError) as e: self._json({"error": str(e)}, 400)
+        elif p == "/api/processes/stop":
+            try: process_stop(body.get("chatId", ""), body.get("name", "")); self._json({"ok": True})
+            except ToolError as e: self._json({"error": str(e)}, 400)
+        elif p == "/api/files/write":
+            try: self._json(files_write(body.get("chatId", ""), body.get("path", ""), body.get("content"), body.get("modified")))
+            except (ValueError, OSError, capabilities.CapabilityError) as e: self._json({"error": str(e)}, 400)
+        elif p == "/api/browser/result":  # the window ran a browser command
+            BROWSER.result(body); self._json({"ok": True})
         elif p == "/api/diagnostics/clear":
             self._json({"removed": diagnostics.clear(data_root())})
         elif p == "/api/diagnostics/ui":  # the window's redraw timings, sent once a minute
@@ -1584,6 +1826,7 @@ class Handler(BaseHTTPRequestHandler):
         elif p == "/api/shutdown":  # used by the Electron shell when you quit
             with _jobs_lock:
                 for job in _jobs.values(): job.cancel.set()
+            stop_all_processes(); pty_win.close_all()
             self._json({"ok": True, "stopped": ENGINE.stop_all(wait=5)})
             if _httpd: threading.Thread(target=_httpd.shutdown, daemon=True).start()
         elif p == "/api/pick-folder":
@@ -1593,6 +1836,26 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"path": os.path.normpath(r.stdout.strip()) if r.stdout.strip() else ""})
             except Exception as e: self._json({"error": "Folder picker failed: %s" % e}, 500)
         else: self._json({"error": "not found"}, 404)
+
+    def _terminal_stream(self, tid):
+        """Server-Sent Events for one terminal: everything kept so far, then new output as it comes."""
+        try: t = pty_win.get(tid)
+        except pty_win.TerminalError: return self._json({"error": "That terminal is closed."}, 404)
+        q = parse_qs(urlsplit(self.path).query)
+        try: since = int((q.get("since") or ["0"])[0] or 0)
+        except ValueError: since = 0
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store"); self.send_header("X-Content-Type-Options", "nosniff"); self.end_headers()
+        self.wfile.write(b"retry: 1500\n\n"); self.wfile.flush()
+        while True:  # ends when the tab disconnects (the write fails) or the shell has ended and everything was sent
+            text, since, alive = t.read(since, timeout=15)
+            if text:
+                self.wfile.write(("data: %s\n\n" % json.dumps({"data": text, "next": since})).encode("utf-8")); self.wfile.flush()
+            elif alive:
+                self.wfile.write(b": keepalive\n\n"); self.wfile.flush()
+            if not alive:
+                self.wfile.write(("data: %s\n\n" % json.dumps({"end": True, "next": since, "exitCode": t.exit_code})).encode("utf-8")); self.wfile.flush()
+                return
 
     def _events(self, chat_id):
         """Server-Sent Events for one chat: a snapshot, then live run events (see runs.py)."""
@@ -1664,6 +1927,7 @@ def exit_with_stdin(httpd):
     except (OSError, ValueError):
         pass
     ENGINE.stop_all(wait=5)
+    stop_all_processes(); pty_win.close_all()
     httpd.shutdown()
 
 

@@ -11,11 +11,15 @@ Each asset is downloaded once from its exact pinned HTTPS URL and cached beside 
 | `highlight.min.js` | Highlight.js 11.9.0 | https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js |
 | `github-dark.min.css` | Highlight.js 11.9.0 | https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css |
 | `github.min.css` | Highlight.js 11.9.0 | https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css |
+| `xterm.js` | xterm.js 5.3.0 | https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js |
+| `xterm.css` | xterm.js 5.3.0 | https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css |
+| `xterm-addon-fit.js` | xterm-addon-fit 0.8.0 | https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js |
 
 Upstream projects and licenses:
 
 - Marked: https://github.com/markedjs/marked — MIT
 - DOMPurify: https://github.com/cure53/DOMPurify — Apache-2.0 OR MPL-2.0
 - Highlight.js: https://github.com/highlightjs/highlight.js — BSD-3-Clause
+- xterm.js (cdnjs has no 5.x build, so it comes from jsDelivr's npm mirror): https://github.com/xtermjs/xterm.js — MIT
 
 The first successful download still requires internet access and trust in the pinned upstream asset. For a redistributable, offline-from-first-launch package, download these exact files during packaging, verify their hashes, add their license notices, and ship the populated directory.

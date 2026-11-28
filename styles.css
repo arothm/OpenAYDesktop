@@ -797,3 +797,41 @@ details.help summary { cursor: pointer; margin: 4px 0; }
 .keys-table tr:last-child td { border-bottom: 0; }
 .keys-table td.keys { width: 200px; white-space: nowrap; }
 .keys-table kbd { display: inline-block; min-width: 22px; padding: 2px 7px; margin-right: 4px; border-radius: 6px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line2); font: 500 12px var(--font-mono, monospace); text-align: center; color: var(--text); }
+
+/* 1.19 side panel: resize, terminal tabs, files, browser */
+.panel { width: var(--panel-w, 440px); position: relative; }
+.panel-resize { position: absolute; left: -3px; top: 0; bottom: 0; width: 7px; cursor: col-resize; z-index: 5; }
+.panel-resize:hover, body.resizing .panel-resize { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+body.resizing { cursor: col-resize; user-select: none; }
+body.resizing iframe, body.resizing webview { pointer-events: none; }
+.panel-tabs .btn { padding: 0 9px; font-size: 12px; }
+.term-tabs { display: flex; gap: 6px; align-items: center; }
+.term-tablist { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; }
+.term-tab { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.term-tab:hover { background: var(--hover); color: var(--text); }
+.term-tab.on { background: var(--hover); color: var(--text); box-shadow: inset 0 0 0 1px var(--line2); }
+.term-tab.ended { text-decoration: line-through; }
+.term-tab .x { width: 18px; height: 18px; display: inline-grid; place-items: center; border-radius: 5px; color: var(--faint); }
+.term-tab .x:hover { background: var(--line2); color: var(--text); }
+.term-tabs .settings-select.slim { width: 120px; height: 28px; font-size: 12px; }
+.term-host { flex: 1; min-height: 0; position: relative; border-radius: 12px; overflow: hidden; background: var(--code); box-shadow: inset 0 0 0 1px var(--line); }
+.term-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.term-host .empty-note { padding: 18px; }
+.files-browse, .file-editor { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; }
+.files-bar { display: flex; gap: 6px; align-items: center; }
+.files-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; font-size: 12px; color: var(--muted); }
+.files-list { flex: 1; min-height: 0; overflow: auto; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); padding: 4px; }
+.file-row { display: flex; gap: 8px; align-items: center; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font-size: 12.5px; text-align: left; }
+.file-row:hover { background: var(--hover); }
+.file-row .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-row .s { color: var(--faint); font-size: 11.5px; }
+.file-row.dir .ico { color: var(--accent); }
+.file-text { flex: 1; min-height: 0; resize: none; width: 100%; padding: 10px 12px; border: 0; border-radius: 12px; background: var(--code); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); font: 12.5px/1.55 var(--mono); tab-size: 4; white-space: pre; overflow: auto; }
+.file-text:focus { outline: none; box-shadow: inset 0 0 0 1.5px var(--accent); }
+.browser-bar { display: flex; gap: 6px; align-items: center; }
+.browser-bar .input { height: 32px; font-size: 12.5px; flex: 1; }
+.browser-host { flex: 1; min-height: 0; position: relative; border-radius: 12px; overflow: hidden; background: #fff; box-shadow: inset 0 0 0 1px var(--line); }
+.browser-host .empty-note { padding: 18px; color: #555; }
+.browser-view { position: absolute; inset: 0; width: 100%; height: 100%; }
+.proc-out { margin: -2px 0 8px; max-height: 220px; overflow: auto; padding: 8px 10px; border-radius: 8px; background: var(--code); font: 11.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-run .help.mono { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

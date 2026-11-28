@@ -704,7 +704,7 @@ function openSettings(tab, opts) {
   $("#autoUpdate").checked = c.autoUpdate !== false; $("#quickEntry").checked = c.quickEntry !== false;
   $("#quickEntry").closest(".perm").hidden = !window.openay?.isElectron;
   $("#keepInTray").checked = c.keepInTray === true; $("#startAtLogin").checked = c.startAtLogin === true;
-  $("#chatMessages").checked = c.chatMessages === true; $("#notifyOn").checked = c.notifications !== false;
+  $("#chatMessages").checked = c.chatMessages === true; $("#notifyOn").checked = c.notifications !== false; $("#browserTools").checked = c.browserTools !== false;
   $("#notifyOn").closest(".perm").hidden = !window.openay?.notify;
   for (const id of ["#keepInTray", "#startAtLogin"]) $(id).closest(".perm").hidden = !window.openay?.setBackground;
   $("#globalMemory").value = ""; state.memoryLoaded = null;
@@ -780,7 +780,7 @@ async function saveSettings() {
                  allowedCommands: $("#allowedCommands").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
                  contextBudget: budget, autoUpdate: $("#autoUpdate").checked, quickEntry: $("#quickEntry").checked,
                  keepInTray: $("#keepInTray").checked, startAtLogin: $("#startAtLogin").checked,
-                 chatMessages: $("#chatMessages").checked, notifications: $("#notifyOn").checked };
+                 chatMessages: $("#chatMessages").checked, notifications: $("#notifyOn").checked, browserTools: $("#browserTools").checked };
   if (state.defaultsLoaded) body.sessionDefaults = readDefaults();
   const key = $("#apiKey").value.trim(); if (key) body.apiKey = key;
   if (state.clearKey && !key) body.clearApiKey = true;

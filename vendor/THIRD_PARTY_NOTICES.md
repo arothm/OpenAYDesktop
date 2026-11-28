@@ -18,3 +18,9 @@ The following unmodified minified distributions are bundled with Open AY Desktop
 - Copyright (c) 2006, Ivan Sagalaev and contributors.
 - License: BSD 3-Clause. See `LICENSES/highlightjs.txt`.
 - The GitHub and GitHub Dark CSS themes are part of the same upstream distribution.
+
+## xterm.js 5.3.0 and xterm-addon-fit 0.8.0
+- Project: https://github.com/xtermjs/xterm.js
+- Copyright (c) 2017-2019, The xterm.js authors; (c) 2014-2016, SourceLair Private Company; (c) 2012-2013, Christopher Jeffrey.
+- License: MIT. See `LICENSES/xterm.txt` (the fit addon is by the same authors under the same license).
+- Used by the Terminal tab (`terminal.html`).

@@ -71,6 +71,8 @@ ACTION_TITLES = {"create_folder": "Create a folder?", "copy_path": "Copy this it
                  "delete_path": "Move this item to the trash?", "restore_path": "Restore this item from the trash?"}
 MANUAL_WHY = "This chat is in Manual mode, so file operations ask first. Change the mode in Session settings."
 
+PROCESS_FIRST_WAIT = 4.0      # start_process: seconds of early output returned (a crash on start shows at once)
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]", "::1")
 MAX_TASKS = 20                # update_tasks: items in a chat's task list
 FROM_CHAT = '[Message from the chat "%s" (id %s). You can answer with message_chat.]\n'
 MAX_TOOL_CALLS_PER_STEP = 25  # more in one model response is a runaway loop (1.17 diagnostics: one step asked for 3,481)
@@ -326,6 +328,7 @@ class Run:
         self.outcome = None
         self.d = {"prompt": 0, "output": 0, "cached": 0, "toolCalls": 0, "retries": 0, "steered": 0}  # for diagnostics
         self.current_tool = None   # the tool being run, so an approval knows what it was for (diagnostics)
+        self.pending_images = []   # browser screenshots, added for the model after this step's tool results
         self.first_token = None    # when this step's first text, thinking or tool call arrived
         self.pause = None          # {"balance", "minimumUsd"} while waiting for the balance
         self.wrapping_up = False
@@ -620,6 +623,9 @@ class Run:
                         self.run_tool_call(call)
                 if started:
                     self.finish_subtasks(started)
+                if self.pending_images:
+                    shots, self.pending_images = self.pending_images, []
+                    self.add({"role": "user", "auto": True, "content": "[Screenshot of the browser pane, as requested]", "images": shots})
                 if skipped:
                     self.add({"role": "user", "auto": True, "content": "[Only the first %d of the %d tool calls in your last step ran; %d were "
                               "skipped. Ask for the ones you still need in your next step, a few at a time.]"
@@ -1307,6 +1313,118 @@ class Run:
         srv.refresh_running(child_id)  # its next tool call follows the new mode
         return '"%s" is now in %s mode.' % (title, {"manual": "Manual approve", "auto": "Auto edits", "bypass": "Bypass permissions"}[mode])
 
+    # ------------------------------------------------------------ background processes (dev servers, watchers)
+    def start_process(self, idx, args):
+        """Start a long-running command in the background, under run_command's rules and approvals."""
+        srv = self.srv
+        chat = srv.saved_tool_config(self.chat_id)
+        plan = commands.prepare(chat, args, srv.load_config().get("allowedCommands") or [])
+        self.update(idx, display=plan["line"])
+        pol = capabilities.policy(chat)
+        if pol["mode"] != "bypass" and (not plan["allowedBy"] or pol["askEveryCommand"]):
+            self.ask(idx, {"title": "Start this background process?", "detail": "Folder: %s\nCommand: %s\nIt keeps running until it's stopped." % (plan["cwd"], plan["line"]),
+                           "why": "It runs with your Windows account. Stop it from the Tasks panel or ask the model to stop it."},
+                     "The user didn't allow starting this process.")
+        name, job = srv.process_start(self.chat_id, plan, args.get("name"))
+        end = time.time() + PROCESS_FIRST_WAIT
+        while not job.done and time.time() < end and not self.cancelled.is_set():
+            time.sleep(0.2)
+        p = job.poll(0)
+        state = ("It has already ended: %s" % (p["result"] or "")) if p["done"] else 'It is running in the background as "%s".' % name
+        undo.record(srv.data_root(), "command", path=plan["line"])
+        return "%s\nOutput so far:\n%s\n\nUse process_output to see more, and stop_process when it's no longer needed." % (state, p["output"][-3000:] or "(none yet)")
+
+    def process_output(self, idx, args):
+        job = self.srv.process_job(self.chat_id, args.get("name"))
+        try:
+            lines = max(1, min(int(args.get("lines") or 60), 400))
+        except (TypeError, ValueError):
+            lines = 60
+        p = job.poll(0)
+        self.update(idx, display="%s (%s)" % (job.name, "ended" if p["done"] else "running"))
+        tail = "\n".join(p["output"].replace("\r\n", "\n").split("\n")[-lines:])
+        state = ("ended: %s" % p["result"].splitlines()[-1] if p["result"] else "ended") if p["done"] else "running for %ds" % p["seconds"]
+        return 'Process "%s" (%s), %s. Last %d lines:\n%s' % (job.name, p["line"], state, lines, tail or "(no output)")
+
+    def stop_process(self, idx, args):
+        job = self.srv.process_stop(self.chat_id, args.get("name"))
+        self.update(idx, display=job.name)
+        end = time.time() + 5
+        while not job.done and time.time() < end:
+            time.sleep(0.1)
+        return 'Stopped "%s".' % job.name if job.done else 'Asked "%s" to stop; it is ending.' % job.name
+
+    def read_terminal(self, idx, args):
+        """The latest output of the user's terminal tabs in this chat (escape codes removed)."""
+        import pty_win
+        terms = pty_win.for_chat(self.chat_id)
+        if not terms:
+            raise self.srv.ToolError("This chat has no terminal open. The user opens one in the Terminal panel.")
+        try:
+            lines = max(1, min(int(args.get("lines") or 60), 400))
+        except (TypeError, ValueError):
+            lines = 60
+        try:
+            pick = terms[max(0, int(args.get("tab") or len(terms)) - 1)] if len(terms) > 1 else terms[0]
+        except (TypeError, ValueError, IndexError):
+            pick = terms[-1]
+        self.update(idx, display="tab %d of %d" % (terms.index(pick) + 1, len(terms)))
+        return "Terminal tab %d of %d (%s, in %s%s). Last %d lines:\n%s" % (
+            terms.index(pick) + 1, len(terms), pick.title, pick.cwd, "" if pick.alive else ", ended", lines, pick.plain_tail(lines) or "(empty)")
+
+    # ------------------------------------------------------------ the browser pane
+    def browser_tool(self, idx, name, args):
+        """Drive the browser pane (Electron, through the window). Your own app on this PC (localhost) is always
+        allowed; other sites need web search, count as web content, and outside Bypass clicking or typing asks first."""
+        srv = self.srv
+        from urllib.parse import urlsplit
+        chat = srv.saved_tool_config(self.chat_id)
+        pol = capabilities.policy(chat)
+        op = name[len("browser_"):]
+
+        def local(url):
+            host = (urlsplit(url).hostname or "").lower()
+            return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
+        if op == "open":
+            url = str(args.get("url") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                url = "http://" + url if url.startswith(("localhost", "127.0.0.1")) else url
+            if not url.startswith(("http://", "https://")):
+                raise srv.ToolError("Open an http:// or https:// address.")
+            self.update(idx, display=url)
+            if not local(url) and not pol["webSearch"]:
+                raise srv.ToolError("Only pages on this PC (localhost) can be opened while web search is off for this chat.")
+        current = url if op == "open" else srv.BROWSER.url
+        external = bool(current) and not local(current)
+        if op in ("click", "type", "press") and external and pol["mode"] != "bypass":
+            self.ask(idx, {"title": "Let the model act on this web page?", "detail": "Page: %s\nAction: %s %s" % (current, op, json.dumps(args)[:300]),
+                           "why": "It's a site on the internet. Clicking or typing there can submit forms or change things in your accounts."},
+                     "The user didn't allow acting on this page.")
+        if op == "screenshot" and "vision" not in (srv.model_info(self.chat["model"]).get("capabilities") or []):
+            raise srv.ToolError("This model can't see images. Use browser_read for the page's text and controls.")
+        sent = {k: v for k, v in args.items() if k in ("ref", "text", "submit", "key")}
+        if op == "open":
+            sent["url"] = url  # the checked, complete address
+        result = srv.BROWSER.call(op, sent, cancelled=self.cancelled)
+        if external:
+            flag = srv.mark_untrusted(self.chat_id, "page: %s" % str(result.get("url") or current)[:200], [])
+            with self.lock:
+                self.chat["untrusted"] = flag
+                self.publish({"type": "untrusted", "untrusted": flag})
+        self.update(idx, display=str(result.get("url") or current or op)[:200])
+        if op == "screenshot":
+            self.pending_images.append(result.get("image", ""))
+            return "Took a screenshot of %s; it follows as an image." % (result.get("url") or "the page")
+        if op == "console":
+            return "Console messages (newest last):\n" + ("\n".join(result.get("messages") or []) or "(none)")
+        text = "Page: %s\nTitle: %s\n" % (result.get("url", ""), result.get("title", ""))
+        if result.get("note"):
+            text += result["note"] + "\n"
+        els = result.get("elements") or []
+        text += "\nControls (use ref with browser_click / browser_type):\n" + ("\n".join(els) or "(none)")
+        text += "\n\nText:\n" + (result.get("text") or "(empty)")
+        return text[:24_000]
+
     def update_tasks(self, idx, args):
         """The model's task list for this work, shown in the window's Tasks pane (the whole list each time)."""
         items = args.get("tasks")
@@ -1643,6 +1761,16 @@ class Run:
                 out = self.read_subtask(idx, args)
             elif name == "update_tasks":
                 out = self.update_tasks(idx, args)
+            elif name == "start_process":
+                out = self.start_process(idx, args)
+            elif name == "process_output":
+                out = self.process_output(idx, args)
+            elif name == "stop_process":
+                out = self.stop_process(idx, args)
+            elif name == "read_terminal":
+                out = self.read_terminal(idx, args)
+            elif name.startswith("browser_"):
+                out = self.browser_tool(idx, name, args)
             elif name == "list_chats":
                 out = self.list_other_chats(idx)
             elif name == "message_chat":

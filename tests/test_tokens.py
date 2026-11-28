@@ -65,7 +65,7 @@ class BudgetTests(unittest.TestCase):
         with mock.patch.object(server, "load_config", return_value={"allowedCommands": ["npm test"]}):
             specs, _ = server.tool_specs(cfg)
             plan, _ = server.tool_specs(cfg, plan=True)
-        self.assertLess(len(json.dumps(specs)), 11_500)  # every tool a chat can have (~2.8k tokens; under 3% of input in real use, 1.17 diagnostics)
+        self.assertLess(len(json.dumps(specs)), 14_000)  # every tool a chat can have, browser and processes included (~3.4k tokens, cached; Settings can drop the browser ones)
         self.assertTrue({s["function"]["name"] for s in plan} <= server.READ_ONLY_TOOLS)
         self.assertNotIn("write_file", {s["function"]["name"] for s in plan})
 

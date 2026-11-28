@@ -1,3 +1,24 @@
+# Open AY Desktop 1.19.0
+
+The side panel becomes a workspace: real terminals, files, a browser, and background processes.
+
+## New
+- **Terminal (Ctrl+J): real PowerShell terminals in tabs**, opened in the chat's folder. They keep running while you switch chats or the window is in the tray. Ctrl+C copies a selection, Ctrl+V pastes. The model can read a terminal's latest output (`read_terminal`).
+- **Background processes:** the model can start a dev server or watcher (`start_process`), read its output and stop it, under the same rules and approvals as commands. They show in the Tasks tab with Output and Stop.
+- **Files tab:** browse the chat's folders, edit a text file and save it (Ctrl+S). The earlier version goes to Trash; a save is refused if the file changed since you opened it.
+- **Browser tab:** check your app (localhost) or any site in the side panel. Models can open pages, read their text and controls, click, type, read console errors, and take screenshots (models that see images). Your app on this PC is always allowed; other sites need web search, and outside Bypass clicking or typing there asks first. Turn the model's browser tools off in Settings > Session defaults.
+- **Resizable side panel:** drag its left edge; the width is remembered.
+
+## Changed
+- The old one-command Terminal tab is replaced by real terminals.
+
+## Verification
+- 253 automated tests (11 new), including a real terminal and background processes.
+- A live check in the window: a terminal running a command, the Files tab, resizing.
+- The packaged-app smoke test, which now also opens a page in the browser pane and checks that file:// addresses are refused.
+
+---
+
 # Open AY Desktop 1.18.0
 
 ## New

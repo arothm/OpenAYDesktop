@@ -141,66 +141,176 @@ $("#schedRunNow").addEventListener("click", async () => {
   } catch (e) { toast(e.message); }
 });
 
-// ---------------------------------------------------------------- terminal and preview panel
-const panel = { tab: "terminal", lines: [] };
+// ---------------------------------------------------------------- the side panel: Tasks, Terminal, Files, Preview, Browser
+const panel = { tab: "tasks" };
+const PANES = { tasks: "#tasksPane", terminal: "#termPane", files: "#filesPane", preview: "#previewPane", browser: "#browserPane" };
+const TAB_BTNS = { tasks: "#tabTasks", terminal: "#tabTerminal", files: "#tabFiles", preview: "#tabPreview", browser: "#tabBrowser" };
 function togglePanel(open) {
   const show = open ?? $("#panel").hidden; $("#panel").hidden = !show;
-  if (show) { refreshPanel(); if (panel.tab === "terminal") $("#termInput").focus(); }
+  if (show) { setTab(panel.tab); }
 }
 function setTab(tab) {
-  panel.tab = tab; $("#tabTerminal").classList.toggle("primary", tab === "terminal"); $("#tabPreview").classList.toggle("primary", tab === "preview");
-  $("#tabTasks").classList.toggle("primary", tab === "tasks"); $("#tasksPane").hidden = tab !== "tasks";
-  $("#termPane").hidden = tab !== "terminal"; $("#previewPane").hidden = tab !== "preview"; refreshPanel(); renderTasksPane();
+  panel.tab = tab;
+  for (const [t, sel] of Object.entries(PANES)) { $(sel).hidden = t !== tab; $(TAB_BTNS[t]).classList.toggle("primary", t === tab); }
+  refreshPanel(); renderTasksPane();
 }
 function writableFolders() { return (state.chat?.folders || []).filter((f) => f.write); }
 function refreshPanel() {
   if ($("#panel").hidden) return;
-  const fs = writableFolders(); const sel = $("#termCwd"); const prev = sel.value;
-  sel.innerHTML = fs.map((f) => `<option value="${esc(f.path)}">${esc(f.path)}</option>`).join("") || '<option value="">Share a folder with Allow edits first</option>';
-  if (fs.some((f) => f.path === prev)) sel.value = prev;
-  $("#termInput").disabled = $("#termRun").disabled = !fs.length || !state.chat;
-  if (!panel.lines.length) renderTerminal();
-  if (panel.tab === "preview") renderPreviewList();
+  if (panel.tab === "terminal") renderTermTabs();
+  else if (panel.tab === "files") renderFiles();
+  else if (panel.tab === "preview") renderPreviewList();
+  else if (panel.tab === "browser") ensureBrowser();
 }
-function renderTerminal() {
-  const ran = (state.chat?.messages || []).filter((m) => m.tool_name === "run_command" && m.content).slice(-5).map((m) => ({ who: "model", text: m.content }));
-  const items = panel.lines.length ? panel.lines : ran; const box = $("#termOut");
-  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  box.innerHTML = items.map((l) => `<div class="term-entry ${l.who}${l.running ? " running" : ""}" data-key="${esc(l.key || "")}"><div class="who">${l.who === "you" ? (l.running ? "Running" : "You ran") : "The model ran"}${l.running && l.jobId ? `<button class="btn sm danger" type="button" data-stop-job="${esc(l.jobId)}">Stop</button>` : ""}</div><pre>${esc(l.text)}</pre></div>`).join("")
-    || '<div class="empty-note">Commands you run here, and the last commands the model ran in this chat, appear here.</div>';
-  if (atEnd) box.scrollTop = box.scrollHeight;
+function onChatChanged() { files.dir = null; files.file = null; refreshPanel(); }
+
+// Resize the panel by dragging its left edge (the width is remembered on this PC)
+(() => {
+  const set = (w) => { const max = Math.max(360, innerWidth * 0.7); w = Math.max(340, Math.min(max, w)); $("#panel").style.setProperty("--panel-w", w + "px"); return w; };
+  try { const saved = Number(localStorage.getItem("openay.panelWidth")); if (saved) set(saved); } catch { /* storage may be off */ }
+  $("#panelResize").addEventListener("pointerdown", (e) => {
+    e.preventDefault(); const handle = e.currentTarget; handle.setPointerCapture(e.pointerId); document.body.classList.add("resizing");
+    const move = (ev) => set(innerWidth - ev.clientX);
+    const up = () => { handle.removeEventListener("pointermove", move); document.body.classList.remove("resizing");
+      try { localStorage.setItem("openay.panelWidth", String(parseInt(getComputedStyle($("#panel")).width, 10))); } catch { /* ignore */ } };
+    handle.addEventListener("pointermove", move); handle.addEventListener("pointerup", up, { once: true });
+  });
+})();
+
+// ---------------------------------------------------------------- Terminal: real shells (pty_win.py), one framed page per tab
+const terms = { active: {}, frames: new Map(), list: [] };  // active: chat id -> terminal id
+function themeName() { return document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); }
+async function renderTermTabs() {
+  const chat = state.chat;
+  const sel = $("#termCwd"); const prev = sel.value; const folders = chat?.folders || [];
+  sel.innerHTML = folders.map((f) => `<option value="${esc(f.path)}">${esc(f.path.split(/[\\/]/).filter(Boolean).pop() || f.path)}</option>`).join("") || '<option value="">Home folder</option>';
+  if (folders.some((f) => f.path === prev)) sel.value = prev;
+  $("#termNew").disabled = !chat;
+  if (!chat) { terms.list = []; drawTermTabs(); $("#termEmpty").textContent = "Start a chat first: a terminal belongs to a chat and opens in its folder."; return; }
+  let r; try { r = await api("/api/terminals?chatId=" + encodeURIComponent(chat.id)); } catch { return; }
+  if (!r.available) { $("#termEmpty").textContent = "Terminals need Windows 10 (version 1809) or newer."; $("#termNew").disabled = true; }
+  terms.list = r.terminals || [];
+  for (const [id, frame] of terms.frames) if (!terms.list.some((t) => t.id === id)) { frame.remove(); terms.frames.delete(id); }  // closed, or another chat's
+  if (!terms.list.some((t) => t.id === terms.active[chat.id])) terms.active[chat.id] = terms.list.at(-1)?.id;
+  drawTermTabs();
 }
-async function followJob(entry) {  // output as it arrives, then the final report (exit code, time)
-  while (entry.running) {
-    let r;
-    try { r = await api(`/api/terminal/job?id=${encodeURIComponent(entry.jobId)}&since=${entry.since}`); }
-    catch (e) { entry.running = false; entry.text += "\n" + e.message; break; }
-    entry.live += r.output; entry.since = r.next;
-    if (r.done) { entry.running = false; entry.text = r.result || entry.text; renderTerminal(); }
-    else {  // only the output text changes while it runs, so the Stop button stays put under the pointer
-      entry.text = `$ ${r.line}\n(${r.seconds}s)\n\n${entry.live}`;
-      const box = $("#termOut"); const pre = box.querySelector(`[data-key="${entry.key}"] pre`);
-      if (!pre) renderTerminal();
-      else { const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40; pre.textContent = entry.text; if (atEnd) box.scrollTop = box.scrollHeight; }
+function drawTermTabs() {
+  const chat = state.chat; const active = chat && terms.active[chat.id];
+  $("#termTabs").innerHTML = terms.list.map((t, i) => `<button type="button" role="tab" class="term-tab${t.id === active ? " on" : ""}${t.alive ? "" : " ended"}" data-term="${esc(t.id)}" title="${esc(t.cwd)}">${esc(t.title)} ${i + 1}<span class="x" data-close-term="${esc(t.id)}" title="Close" aria-label="Close terminal">×</span></button>`).join("");
+  $("#termEmpty").hidden = terms.list.length > 0;
+  for (const t of terms.list) {
+    let frame = terms.frames.get(t.id);
+    if (!frame) {
+      frame = document.createElement("iframe"); frame.className = "term-frame"; frame.title = "Terminal";
+      frame.src = `/terminal.html?id=${encodeURIComponent(t.id)}&theme=${themeName()}`; $("#termHost").append(frame); terms.frames.set(t.id, frame);
     }
-    if (entry.running) await new Promise((ok) => setTimeout(ok, 400));
+    frame.hidden = t.id !== active;
   }
-  renderTerminal();
+  const f = active && terms.frames.get(active); if (f) setTimeout(() => f.contentWindow?.postMessage({ type: "focus" }, location.origin), 60);
 }
-$("#termForm").addEventListener("submit", async (e) => {
-  e.preventDefault(); const command = $("#termInput").value.trim(); if (!command || !state.chat) return;
-  $("#termRun").disabled = true; $("#termInput").value = "";
-  const entry = { who: "you", text: `$ ${command}\n(starting…)`, running: true, jobId: "", since: 0, live: "", key: uid() }; panel.lines.push(entry); renderTerminal();
+$("#termNew").addEventListener("click", async () => {
+  if (!state.chat) return;
   try {
-    const r = await api("/api/terminal/start", { method: "POST", body: JSON.stringify({ chatId: state.chat.id, cwd: $("#termCwd").value, command }) });
-    entry.jobId = r.jobId; entry.text = `$ ${r.line}\n`; renderTerminal(); followJob(entry);
-  } catch (err) { entry.running = false; entry.text = `$ ${command}\n${err.message}`; renderTerminal(); }
-  $("#termRun").disabled = false; $("#termInput").focus();
+    const t = await api("/api/terminals", { method: "POST", body: JSON.stringify({ chatId: state.chat.id, cwd: $("#termCwd").value, cols: 100, rows: 30 }) });
+    terms.active[state.chat.id] = t.id; await renderTermTabs();
+  } catch (e) { toast(e.message); }
 });
-$("#termOut").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-stop-job]"); if (!b) return; b.disabled = true;
-  api("/api/terminal/stop", { method: "POST", body: JSON.stringify({ jobId: b.dataset.stopJob }) }).catch((err) => toast(err.message));
+$("#termTabs").addEventListener("click", async (e) => {
+  const x = e.target.closest("[data-close-term]");
+  if (x) {
+    const t = terms.list.find((v) => v.id === x.dataset.closeTerm);
+    if (t?.alive && !confirm("Close this terminal? Anything running in it stops.")) return;
+    await api(`/api/terminals/${encodeURIComponent(x.dataset.closeTerm)}/close`, { method: "POST", body: "{}" }).catch(() => {});
+    terms.frames.get(x.dataset.closeTerm)?.remove(); terms.frames.delete(x.dataset.closeTerm); renderTermTabs(); return;
+  }
+  const b = e.target.closest("[data-term]"); if (!b || !state.chat) return;
+  terms.active[state.chat.id] = b.dataset.term; drawTermTabs();
 });
+addEventListener("message", (e) => { if (e.origin === location.origin && e.data?.type === "terminal-ended") renderTermTabs(); });
+
+// ---------------------------------------------------------------- Files: browse the chat's folders, view and edit files
+const files = { dir: null, file: null };
+function rootsOf() { return (state.chat?.folders || []).map((f) => f.path); }
+const normP = (p) => String(p || "").replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+async function renderFiles(dir) {
+  if (dir !== undefined) files.dir = dir;
+  $("#fileEditor").hidden = !files.file; $("#filesBrowse").hidden = Boolean(files.file);
+  if (files.file) return;
+  if (!state.chat || !rootsOf().length) { $("#filesPath").textContent = ""; $("#filesList").innerHTML = '<div class="empty-note">Share a folder with this chat to browse it here.</div>'; $("#filesUp").disabled = true; return; }
+  let r; try { r = await api(`/api/files/list?chatId=${encodeURIComponent(state.chat.id)}&path=${encodeURIComponent(files.dir || "")}`); }
+  catch (e) { $("#filesList").innerHTML = `<div class="menu-note">${esc(e.message)}</div>`; return; }
+  $("#filesPath").textContent = r.path || "Shared folders"; $("#filesPath").title = r.path || "";
+  $("#filesUp").disabled = !files.dir;
+  $("#filesList").innerHTML = r.entries.map((x) => `<button type="button" class="file-row${x.dir ? " dir" : ""}" data-path="${esc(x.path)}" data-dir="${x.dir ? 1 : ""}">${ic(x.dir ? "folder" : "file", "sm")}<span class="n">${esc(r.path ? x.name : x.path)}</span><span class="s">${x.dir ? "" : humanBytes(x.size || 0)}</span></button>`).join("")
+    + (r.truncated ? '<div class="help">Only the first 2,000 entries are shown.</div>' : "") || '<div class="empty-note">Empty folder.</div>';
+}
+$("#filesList").addEventListener("click", (e) => { const b = e.target.closest(".file-row"); if (!b) return; if (b.dataset.dir) renderFiles(b.dataset.path); else openFile(b.dataset.path); });
+$("#filesUp").addEventListener("click", () => {
+  if (!files.dir) return;
+  const isRoot = rootsOf().some((r) => normP(r) === normP(files.dir));
+  renderFiles(isRoot ? "" : files.dir.replace(/[\\/][^\\/]+[\\/]?$/, ""));
+});
+$("#filesRefresh").addEventListener("click", () => renderFiles());
+async function openFile(path) {
+  try {
+    const r = await api(`/api/files/read?chatId=${encodeURIComponent(state.chat.id)}&path=${encodeURIComponent(path)}`);
+    files.file = { path: r.path, modified: r.modified, write: r.write, saved: r.text };
+    $("#filePath").textContent = r.path.split(/[\\/]/).pop(); $("#filePath").title = r.path; $("#fileText").value = r.text;
+    $("#fileText").readOnly = !r.write; $("#fileSave").hidden = !r.write; $("#fileState").textContent = r.write ? "" : "read-only";
+    renderFiles();
+  } catch (e) { toast(e.message); }
+}
+function fileDirty() { return files.file && files.file.write && $("#fileText").value !== files.file.saved; }
+$("#fileText").addEventListener("input", () => { $("#fileState").textContent = fileDirty() ? "edited" : ""; });
+$("#fileBack").addEventListener("click", () => { if (fileDirty() && !confirm("Discard your changes to this file?")) return; files.file = null; renderFiles(); });
+async function saveFile() {
+  if (!files.file?.write) return;
+  try {
+    const r = await api("/api/files/write", { method: "POST", body: JSON.stringify({ chatId: state.chat.id, path: files.file.path, content: $("#fileText").value, modified: files.file.modified }) });
+    files.file.modified = r.modified; files.file.saved = $("#fileText").value; $("#fileState").textContent = "saved"; toast("Saved. The earlier version is in Trash.");
+  } catch (e) { toast(e.message); }
+}
+$("#fileSave").addEventListener("click", saveFile);
+$("#fileText").addEventListener("keydown", (e) => { if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); saveFile(); } });
+
+// ---------------------------------------------------------------- Browser: a <webview> you and the models can use (electron/main.js)
+const browser = { view: null, ready: null };
+function ensureBrowser() {
+  if (!window.openay?.browserExec) { $("#brNote").textContent = "The browser pane works in the desktop app."; $("#brUrl").disabled = true; return null; }
+  if (browser.view) return browser.ready;
+  const wv = document.createElement("webview"); wv.className = "browser-view"; wv.setAttribute("partition", "persist:openay-browser"); wv.src = "about:blank";
+  browser.ready = new Promise((ok) => wv.addEventListener("dom-ready", () => ok(wv), { once: true }));
+  const showUrl = () => { const u = wv.getURL(); if (u && u !== "about:blank") { $("#brUrl").value = u; $("#brNote").hidden = true; } };
+  wv.addEventListener("did-navigate", showUrl); wv.addEventListener("did-navigate-in-page", showUrl);
+  wv.addEventListener("did-fail-load", (e) => { if (e.errorCode !== -3 && e.isMainFrame) toast(`Couldn't open ${e.validatedURL}: ${e.errorDescription}`); });
+  $("#browserHost").append(wv); browser.view = wv;
+  return browser.ready;
+}
+function browserUrl(raw) { const v = raw.trim(); if (!v) return ""; if (/^https?:\/\//i.test(v)) return v; return (/^(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(v) ? "http://" : "https://") + v; }
+$("#brUrl").addEventListener("keydown", async (e) => {
+  if (e.key !== "Enter") return; const url = browserUrl($("#brUrl").value); if (!url) return;
+  const wv = await ensureBrowser(); if (wv) wv.loadURL(url).catch(() => {});
+});
+$("#brBack").addEventListener("click", () => { if (browser.view?.canGoBack()) browser.view.goBack(); });
+$("#brReload").addEventListener("click", () => browser.view?.reload());
+// The models' browser commands: the server holds them until this window asks (long poll), then gets the result
+(async function browserCommands() {
+  if (!window.openay?.browserExec) return;
+  for (;;) {
+    let cmd;
+    try { cmd = await api("/api/browser/next"); } catch { await new Promise((ok) => setTimeout(ok, 3000)); continue; }
+    if (!cmd?.id) continue;
+    let res;
+    try {
+      if ($("#panel").hidden || panel.tab !== "browser") { togglePanel(true); setTab("browser"); }
+      const wv = await ensureBrowser();
+      res = { id: cmd.id, ok: true, result: await window.openay.browserExec(wv.getWebContentsId(), cmd.op, cmd.args) };
+      if (res.result?.url) $("#brUrl").value = res.result.url;
+    } catch (e) { res = { id: cmd.id, ok: false, error: String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "") }; }
+    await api("/api/browser/result", { method: "POST", body: JSON.stringify(res) }).catch(() => {});
+  }
+})();
+
 // Preview: files this chat created or edited (from its tool steps), shown sandboxed (see server.preview_file)
 function changedFiles() {
   const out = [];
@@ -238,9 +348,9 @@ async function showPreview() {
 $("#previewPick").addEventListener("change", showPreview); $("#previewReload").addEventListener("click", showPreview);
 $("#tabTasks").addEventListener("click", () => setTab("tasks")); $("#tasksBtn").addEventListener("click", toggleTasks);
 $("#tabTerminal").addEventListener("click", () => setTab("terminal")); $("#tabPreview").addEventListener("click", () => setTab("preview"));
+$("#tabFiles").addEventListener("click", () => setTab("files")); $("#tabBrowser").addEventListener("click", () => setTab("browser"));
 $("#panelClose").addEventListener("click", () => togglePanel(false));
-addEventListener("keydown", (e) => { if (e.ctrlKey && e.key.toLowerCase() === "j") { e.preventDefault(); togglePanel(); } });
-function onChatChanged() { panel.lines = []; renderTerminal(); refreshPanel(); }
+addEventListener("keydown", (e) => { if (e.ctrlKey && e.key.toLowerCase() === "j") { e.preventDefault(); if ($("#panel").hidden || panel.tab !== "terminal") { togglePanel(true); setTab("terminal"); } else togglePanel(false); } });
 
 // ---------------------------------------------------------------- export as Markdown
 function chatMarkdown(chat) {
@@ -395,9 +505,24 @@ async function renderTasksPane() {
   const kids = chat ? state.chats.filter((c) => c.parentId === chat.id) : [];
   const kidIds = new Set(kids.map((c) => c.id));
   const others = Object.keys(state.runs).filter((id) => id !== chat?.id && !kidIds.has(id)).map((id) => state.chats.find((c) => c.id === id)).filter(Boolean);
+  let procs = []; try { if (chat) procs = (await api("/api/processes?chatId=" + encodeURIComponent(chat.id))).processes || []; } catch { /* none */ }
+  const procRows = procs.map((p) => `<div class="task-run${p.done ? "" : " live"}"><span class="dot${p.done ? "" : " run"}"></span><div class="tr-text"><b>${esc(p.name)}</b><span class="help mono">${esc(p.line)}</span><span class="help">${p.done ? "ended" : "running"} · ${fmtSecs(Math.round(p.seconds))}</span></div>${p.done ? "" : `<button class="btn sm" type="button" data-stop-proc="${esc(p.name)}">Stop</button>`}<button class="btn sm" type="button" data-proc-out="${esc(p.name)}">Output</button></div><pre class="proc-out" data-proc-pre="${esc(p.name)}" hidden></pre>`).join("");
   $("#tasksBody").innerHTML = `<div class="group-label">Task list${items.length ? ` · ${done} of ${items.length} done` : ""}</div>${plan}
+    ${procs.length ? `<div class="group-label">Background processes</div>${procRows}` : ""}
     <div class="group-label">Subtasks of this chat</div>${kids.length ? kids.map((c) => runRow(c)).join("") : '<div class="help">None.</div>'}
     <div class="group-label">Running in other chats</div>${others.length ? others.map((c) => runRow(c, c.parentId ? ` · subtask of ${esc(state.chats.find((p) => p.id === c.parentId)?.title || "a chat")}` : "")).join("") : '<div class="help">Nothing else is running.</div>'}`;
-  if (kids.some((c) => state.runs[c.id]) || others.length) tasksTimer = setTimeout(renderTasksPane, 2000);  // live steps and times
+  if (kids.some((c) => state.runs[c.id]) || others.length || procs.some((p) => !p.done)) tasksTimer = setTimeout(renderTasksPane, 3000);  // live steps and times
 }
-$("#tasksBody").addEventListener("click", (e) => { const b = e.target.closest("[data-open-chat]"); if (b) openChat(b.dataset.openChat); });
+$("#tasksBody").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-open-chat]"); if (b) { openChat(b.dataset.openChat); return; }
+  const stop = e.target.closest("[data-stop-proc]");
+  if (stop) { stop.disabled = true; await api("/api/processes/stop", { method: "POST", body: JSON.stringify({ chatId: state.chat.id, name: stop.dataset.stopProc }) }).catch((err) => toast(err.message)); setTimeout(renderTasksPane, 600); return; }
+  const out = e.target.closest("[data-proc-out]");
+  if (out) {
+    const pre = [...document.querySelectorAll("[data-proc-pre]")].find((x) => x.dataset.procPre === out.dataset.procOut); if (!pre) return;
+    clearTimeout(tasksTimer); tasksTimer = 0;  // keep it open while reading
+    if (!pre.hidden) { pre.hidden = true; return; }
+    try { const r = await api(`/api/processes/output?chatId=${encodeURIComponent(state.chat.id)}&name=${encodeURIComponent(out.dataset.procOut)}`); pre.textContent = r.output.split("\n").slice(-60).join("\n") || "(no output yet)"; pre.hidden = false; }
+    catch (err) { toast(err.message); }
+  }
+});

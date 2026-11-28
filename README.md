@@ -3,7 +3,7 @@
 A lightweight desktop chat app for **Ollama Cloud**. It runs as an **Electron** desktop app, with a local Python 3 server (standard library only) doing the work. It can also still open in an Edge or Chrome app window without Electron. There is no frontend framework or build step for the interface itself.
 
 - **Application:** Open AY Desktop
-- **Version:** 1.18.0
+- **Version:** 1.19.0
 - **Repository:** https://github.com/arothm/OpenAYDesktop
 - **Ollama connection:** direct to https://ollama.com, using an Ollama API key
 
@@ -170,6 +170,15 @@ Pull requests need the [GitHub CLI](https://cli.github.com) installed and signed
 ## Running commands
 A chat with a shared folder with **Allow edits** gets `run_command`: one command at a time, run in such a folder, with its output returned.
 
+**Background processes.** For things that keep running, such as a dev server or a file watcher, the model uses `start_process` (same rules and approvals as `run_command`; it returns the first few seconds of output), `process_output` and `stop_process`. At most 5 run per chat. They show in the Tasks panel with their output and a **Stop** button, and stop when the chat is deleted or the app quits.
+
+## The browser pane
+With **Browser pane tools** on (Settings > Session defaults, on by default), main chats can drive the browser in the side panel to check what they build: `browser_open`, `browser_read` (the page's text and numbered controls), `browser_click`, `browser_type`, `browser_console` (the page's console messages and errors), and `browser_screenshot` for models that can see images.
+- **Your app on this PC** (`localhost`, `127.0.0.1`) is always allowed, without asking.
+- **Other sites** need web search on for the chat, count as web content, and outside Bypass every click or typing there asks you first.
+- Only `http` and `https` pages open. The browser has its own session with no permissions (camera, location and so on are refused), separate from the app.
+- It needs the app's window open (it can be in the background); the model is told when it isn't.
+
 **Allowed commands** (Settings) are one per line:
 - `npm test` matches exactly `npm test`. The program name is compared without path or extension, so `npm.cmd test` also matches.
 - `python -m pytest *` matches `python -m pytest` followed by any extra arguments.
@@ -280,7 +289,10 @@ The row under the message box shows the chat's folders, Git level, a context gau
 
 ## Scheduled tasks, terminal and preview
 - **Scheduled tasks** (Settings > Scheduled tasks) start a new chat with a prompt every day, on weekdays, weekly, every few hours, or once, in a project if you like. They run while the app is open or in the tray (see *Keep running in the tray* and *Start with Windows*). A run missed while the app was closed happens once when it next starts (within 12 hours). When the most replies are already running, a due task waits and starts as soon as one finishes (for up to an hour).
-- **Terminal and preview** (Ctrl+J, or the menu on the chat's name): run commands you type in a writable shared folder, watch their output as it comes, and stop them; see the commands the model ran. Preview shows files the chat changed: HTML pages run in a sandbox with no access to the app, Markdown is rendered, and images and text are shown.
+- **Terminal** (Ctrl+J): real PowerShell terminals in tabs, opened in one of the chat's folders (or your home folder), with the app's environment minus the Ollama key. They keep running while you switch chats or close the window to the tray, and close when the chat is deleted or the app quits. Ctrl+C copies a selection (otherwise it interrupts), Ctrl+V pastes. The model can read the latest output with `read_terminal`, for example when you ask it about an error you just saw.
+- **Files:** browse the chat's shared folders, open a text file, edit it and save (Ctrl+S) where the folder allows edits. The earlier version goes to Trash, and a save is refused if the file changed since you opened it (say, a reply edited it).
+- **Preview** shows files the chat changed: HTML pages run in a sandbox with no access to the app, Markdown is rendered, and images and text are shown.
+- **Browser:** a browser in the side panel for checking your app (type `localhost:3000`) or any site. Models use it too; see *The browser pane* below.
 - **Search** under New chat looks through every chat's messages, not just titles, and jumps to the matching message.
 - **Export** (top right) saves the chat as a Markdown file.
 - **Quick entry**: Ctrl+Alt+Space opens the app on a new chat from anywhere (Settings > App & updates).
@@ -292,7 +304,7 @@ The installed app checks GitHub Releases at start and every 6 hours (Settings > 
 ## The window
 - **Sidebar:** New chat, search, the project switcher, your sessions (subtasks under their parent), and at the bottom the Ollama balance and Settings.
 - **Top:** the chat's name, with a menu (rename, session settings, terminal and preview, delete), and on the right **Tasks** (with a count of replies running elsewhere) and **Export**.
-- **Side panel** (hidden until you open it): **Tasks** (Ctrl+T) shows the model's task list for this chat, this chat's subtasks, and replies running in other chats, with their steps, time and model and an **Open** button; **Terminal** and **Preview** (Ctrl+J) as before.
+- **Side panel** (hidden until you open it): **Tasks** (Ctrl+T) shows the model's task list for this chat, this chat's subtasks, and replies running in other chats, with their steps, time and model and an **Open** button; **Terminal**, **Files**, **Preview** and **Browser**. Drag its left edge to resize it.
 - **Message box:** attach (paperclip), mode (**Act** or **Plan**), dictation (microphone) and send. Above it, the working line while a reply runs; under it, folders, the permission mode, the context gauge, **Compact**, tokens and the model.
 - **Settings** has one page per tab: Connection, Session defaults, Usage & limits, Memory, Commands, Skills, Projects, Scheduled tasks, Activity, Diagnostics, Trash, Shortcuts (every keyboard shortcut), and App & updates.
 - **Desktop notifications** (App & updates, on by default): when a reply finishes or needs your approval while you're in another chat or app, or the window is in the tray. Click one to open the chat. Subtasks notify only when they need you.
@@ -333,6 +345,7 @@ On the first request for each asset, the server downloads its fixed HTTPS URL in
 - `documents.py` — text from PDF, Word, Excel, PowerPoint and text files.
 - `scheduler.py` — scheduled tasks.
 - `worktrees.py` — isolated subtasks in Git worktrees.
+- `pty_win.py` — real terminals: a shell in a Windows pseudo console (ConPTY) through ctypes, streamed to `terminal.html` (xterm.js).
 - `diagnostics.py` — local anonymous diagnostics: the event recorder (numbers and fixed names only) and the summary for Settings > Diagnostics.
 - `capabilities.py` — session permission policy, file management, trash and versions.
 - `session_actions.py` — session renaming.
