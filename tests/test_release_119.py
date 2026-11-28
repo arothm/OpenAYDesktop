@@ -197,5 +197,13 @@ class BrowserTests(RunTestCase):
         self.assertFalse({n for n in names() if n.startswith("browser_")})
 
 
+class BrowserLayoutTests(unittest.TestCase):
+    def test_the_browser_view_stays_flex_so_the_page_fills_the_pane(self):
+        import re
+        css = (Path(__file__).resolve().parents[1] / "styles.css").read_text(encoding="utf-8")
+        rule = re.search(r"\.browser-view \{([^}]*)\}", css).group(1)
+        self.assertIn("display: flex", rule)  # otherwise Electron's page inside stays 150px tall (1.19.0)
+
+
 if __name__ == "__main__":
     unittest.main()

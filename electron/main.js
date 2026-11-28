@@ -477,7 +477,11 @@ async function smokeReport() {
       const opened = await window.openay.browserExec(wv.getWebContentsId(), "open", { url: location.origin + "/terminal.html" });
       const read = await window.openay.browserExec(wv.getWebContentsId(), "read", {});
       let blocked = ""; try { await window.openay.browserExec(wv.getWebContentsId(), "open", { url: "file:///C:/Windows/win.ini" }); } catch (e) { blocked = "refused"; }
-      return { url: opened.url, title: read.title, hasText: typeof read.text === "string", file: blocked };
+      await new Promise((ok) => setTimeout(ok, 300));
+      const host = document.querySelector("#browserHost").getBoundingClientRect(); const box = wv.getBoundingClientRect();
+      const inner = await wv.executeJavaScript("innerHeight");
+      return { url: opened.url, title: read.title, hasText: typeof read.text === "string", file: blocked,
+               fills: { host: Math.round(host.height), view: Math.round(box.height), page: inner, display: getComputedStyle(wv).display } };
     })()`);
   } catch (e) { browser = { error: String(e.message || e) }; }
   process.stdout.write(`SMOKE ${JSON.stringify({ origin, ownServer: Boolean(server), python: pythonUsed, page: JSON.parse(page), server: apiInfo, browser })}\n`);

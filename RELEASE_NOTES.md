@@ -1,3 +1,14 @@
+# Open AY Desktop 1.19.1
+
+## Fixed
+- **The Browser tab showed pages only 150 pixels tall.** The browser view now fills the whole pane, so you (and screenshots the model takes) see the full page.
+
+## Verification
+- 254 automated tests (1 new).
+- The packaged-app smoke test now also checks that the page fills the browser pane.
+
+---
+
 # Open AY Desktop 1.19.0
 
 The side panel becomes a workspace: real terminals, files, a browser, and background processes.
