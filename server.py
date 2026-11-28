@@ -44,7 +44,7 @@ import skills
 import web
 
 APP_NAME = "Open AY Desktop"
-APP_VERSION = "1.21.1"
+APP_VERSION = "1.21.2"
 APP_SLUG = "open-ay-desktop"
 REPOSITORY = "arothm/OpenAYDesktop"
 RELEASES_URL = "https://github.com/%s/releases/latest" % REPOSITORY
@@ -1025,7 +1025,7 @@ REVIEWED_TOOLS = ("write_file", "edit_file")
 
 READ_ONLY_TOOLS = {"list_directory", "read_file", "search_files", "web_search", "web_fetch", "git_status", "git_diff", "git_log",
                    "git_show", "git_branches", "gh_pr_list", "read_memory", "read_skill_file", "read_subtask",
-                   "update_tasks", "list_chats", "process_output", "read_terminal", "browser_open", "browser_read", "browser_console", "browser_screenshot", "browser_tabs", "browser_viewport"}
+                   "update_tasks", "list_chats", "list_subtasks", "process_output", "read_terminal", "browser_open", "browser_read", "browser_console", "browser_screenshot", "browser_tabs", "browser_viewport"}
 
 
 def tool_specs(cfg, plan=False):
@@ -1092,8 +1092,7 @@ def tool_specs(cfg, plan=False):
                    {"repo": repo, "title": s, "body": s, "base": s}, ["repo", "title", "body"]),
             ])
     if roots and pol["commands"]:
-        specs.append(fn("start_process", "Start a long-running command in the background (a dev server, a watcher), same rules as run_command. "
-                        "Returns its first output.", {"command": s, "cwd": s, "name": {"type": "string", "description": "A short name, e.g. dev-server"}}, ["command"]))
+        specs.append(fn("start_process", "Start a long-running command (dev server, watcher) in the background; run_command's rules.", {"command": s, "cwd": s, "name": {"type": "string", "description": "A short name, e.g. dev-server"}}, ["command"]))
         specs.append(fn("process_output", "The latest output of a background process.", {"name": s, "lines": i}, ["name"]))
         specs.append(fn("stop_process", "Stop a background process.", {"name": s}, ["name"]))
         allowed = load_config().get("allowedCommands") or []
@@ -1109,13 +1108,13 @@ def tool_specs(cfg, plan=False):
             sub["isolated"] = {"type": "boolean", "description": "Use its own Git worktree and branch"}
         specs.append(fn("start_subtask", "Give a self-contained task to a helper chat; it returns its final answer. Several calls in one reply run in parallel.",
                         sub, ["task", "title"]))
-        specs.append(fn("set_subtask_mode", "Change a subtask's permission mode: manual (asks the user before every change), auto (edits files "
-                        "without asking) or bypass (asks nothing). At most this chat's own mode (%s)." % pol["mode"],
+        specs.append(fn("set_subtask_mode", "A subtask's permission mode: manual, auto or bypass, at most this chat's own (%s)." % pol["mode"],
                         {"subtask": s, "mode": {"type": "string", "enum": list(capabilities.MODES)}}, ["subtask", "mode"]))
+        specs.append(fn("list_subtasks", "All of this chat's subtasks: status, model, latest message.", {}, []))
         specs.append(fn("read_subtask", "Read the latest messages of one of this chat's subtasks (its work so far, tool results shortened).",
                         {"subtask": s, "last": {"type": "integer", "description": "How many recent messages, default 20, at most 60"}}, ["subtask"]))
         specs.append(fn("rename_subtask", "Rename one of this chat's subtasks (id or title).", {"subtask": s, "title": s}, ["subtask", "title"]))
-        specs.append(fn("delete_subtask", "Delete one of this chat's subtasks and its messages, stopping it if it runs. Only when the user asks."
+        specs.append(fn("delete_subtask", "Delete a subtask and its messages (stops it if running), only when the user asks."
                         + ("" if pol["mode"] == "bypass" else " The user approves it first."), {"subtask": s}, ["subtask"]))
         specs.append(fn("message_subtask", "Answer a subtask's question or send it a follow-up (subtask: id or title).",
                         {"subtask": s, "message": s}, ["subtask", "message"]))
@@ -1139,7 +1138,7 @@ def tool_specs(cfg, plan=False):
             specs.append(fn("read_terminal", "Read the latest output of the user's terminal tab in this chat (tab: 1 = first; default the last).",
                             {"tab": i, "lines": i}, []))
     if not cfg.get("parentId") and load_config().get("browserTools", True) is not False:
-        specs.append(fn("browser_open", "Open a page (localhost, or any site with web search on); new_tab keeps the current tab. Returns its text and controls.", {"url": s, "new_tab": b}, ["url"]))
+        specs.append(fn("browser_open", "Open a page (localhost, or a site if web search is on); new_tab keeps this tab. Returns text and controls.", {"url": s, "new_tab": b}, ["url"]))
         specs.append(fn("browser_tabs", "List the browser's tabs, or switch to or close one by number.",
                         {"action": {"type": "string", "enum": ["list", "switch", "close"]}, "tab": i}, []))
         specs.append(fn("browser_viewport", "Page size: desktop (1920x1080), laptop (1366x768), tablet, mobile (a phone), or WIDTHxHEIGHT.", {"size": s}, ["size"]))
@@ -1149,8 +1148,7 @@ def tool_specs(cfg, plan=False):
         specs.append(fn("browser_console", "Recent messages and errors from the page's console.", {}, []))
         if "vision" in (model_info(cfg.get("model") or "").get("capabilities") or []):
             specs.append(fn("browser_screenshot", "A screenshot of the page at its size; full_page for the whole height.", {"full_page": b}, []))
-    specs.append(fn("update_tasks", "Keep a short task list the user sees, for multi-step work. Send the whole list each time, "
-                    "each task pending, in_progress or done.",
+    specs.append(fn("update_tasks", "A short task list the user sees: send it all each time, each task pending, in_progress or done.",
                     {"tasks": {"type": "array", "items": {"type": "object", "properties": {"title": s, "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}}}}},
                     ["tasks"]))
     if not cfg.get("parentId") and chat_messages_on():
@@ -1179,8 +1177,24 @@ def tool_arguments(args):
     return args
 
 
+# 1.17.1-1.21.1 sent older write calls to the model with their text replaced by this note, and models copied it into
+# new writes (159 of 594 writes in one project). Such a write is refused, as is a write_file without content.
+HISTORY_NOTE = re.compile(r"^\s*\[\d+ characters, sent earlier; read the file to see its current text\]\s*$")
+NOT_CONTENT = ("That text is a note from earlier in this chat, where old file contents were left out to save tokens; it isn't file "
+               "content. Write the file's real, complete text (read the file first if you need what it holds now).")
+
+
+def check_write_args(name, args):
+    if name == "write_file":
+        if not isinstance(args.get("content"), str): raise ToolError("write_file needs the file's complete text in content.")
+        if HISTORY_NOTE.match(args["content"]): raise ToolError(NOT_CONTENT)
+    elif name == "edit_file" and HISTORY_NOTE.match(str(args.get("new_text") or "")):
+        raise ToolError(NOT_CONTENT)
+
+
 def run_tool(cfg, name, args):
     args = tool_arguments(args)
+    if name in REVIEWED_TOOLS: check_write_args(name, args)
     if name in gittools.READ:
         try: return gittools.run_read(cfg, name, args)
         except (gittools.GitError, OSError) as e: raise ToolError(str(e))
@@ -1216,7 +1230,7 @@ def _journal_operation(cfg, name, args, out):
 
 def prepare_write(chat_id, name, args):
     if name not in REVIEWED_TOOLS: raise ToolError("Only write_file and edit_file need approval.")
-    args = tool_arguments(args); cfg = saved_tool_config(chat_id)
+    args = tool_arguments(args); check_write_args(name, args); cfg = saved_tool_config(chat_id)
     try:
         path = resolve_path(cfg, args.get("path"), need_write=True); exists = os.path.exists(path)
         if exists and not os.path.isfile(path): raise ToolError("Not a file: " + path)

@@ -3,7 +3,7 @@
 A lightweight desktop chat app for **Ollama Cloud**. It runs as an **Electron** desktop app, with a local Python 3 server (standard library only) doing the work. It can also still open in an Edge or Chrome app window without Electron. There is no frontend framework or build step for the interface itself.
 
 - **Application:** Open AY Desktop
-- **Version:** 1.21.1
+- **Version:** 1.21.2
 - **Repository:** https://github.com/arothm/OpenAYDesktop
 - **Ollama connection:** direct to https://ollama.com, using an Ollama API key
 
@@ -227,6 +227,7 @@ The model can hand self-contained pieces of work to helper chats with `start_sub
   - `wait_subtasks`: the parent waits for results and messages.
 - **At the step limit.** A subtask that pauses at the step limit tells its parent so, and the parent continues it with `message_subtask`.
 - **Managing them.** The parent's model can also:
+  - `list_subtasks`: all of the chat's subtasks, from this reply or earlier ones, with their status, model, whether the result is still unread, and their latest message;
   - `read_subtask`: read the latest messages of a subtask's chat (20 by default, up to 60, long tool output shortened), while it runs or after;
   - `rename_subtask`: rename a subtask, without asking;
   - `set_subtask_mode`: change its permission mode, never above the parent's own;
@@ -290,7 +291,7 @@ Before each request the server fits the conversation into the **context budget**
 - Tool results from earlier turns are shortened, and the model can call the tool again.
 - Past the budget, the older turns are replaced by a summary the chat's model writes, kept until the next one. Your own earlier messages stay next to it, shortened and in order, so details you gave aren't lost. A "View summary" divider shows where it starts. If a summary can't be made, the oldest turns are left out instead.
 - A file is read up to 800 lines (about 28,000 characters) at a time, with a note saying where to continue. A single very long line (minified code, a one-line JSON file) is cut at that length.
-- **Lighter history.** The chat keeps everything, but requests leave out what the model no longer needs: the text of write and edit calls older than the last 3 tool steps (it's in the file, which the model can read again), and older reads of a file that was read or changed again later. Stale reads are left out in batches of at least 20,000 tokens, so the start of the request changes rarely and Ollama's cache keeps working.
+- **Lighter history.** The chat keeps everything, but requests leave out what the model no longer needs: the text of write and edit calls older than the last 3 tool steps (it's in the file, which the model can read again; it's removed outright, because models copied a placeholder note into new writes in 1.17.1–1.21.1, and such a write is now refused), and older reads of a file that was read or changed again later. Stale reads are left out in batches of at least 20,000 tokens, so the start of the request changes rarely and Ollama's cache keeps working.
 - **At most 25 tool calls run per step.** A model that asks for more in one response (a runaway loop) gets the first 25 and a note asking for the rest in its next step.
 - **Whole-repository diffs** longer than about 12,000 characters come back as a per-file summary; the model asks for the files it needs.
 - **Compact** (under the message box) summarizes the older part of the chat now, keeping the latest messages word for word, so the next requests are smaller.

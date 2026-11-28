@@ -33,8 +33,9 @@ class LightenTests(unittest.TestCase):
         for n in range(5):
             history += [write_step("f%d.txt" % n, big), {"role": "tool", "tool_name": "write_file", "content": "Wrote f%d.txt" % n}]
         out = runs.lighten(json.loads(json.dumps(history)))
-        args = [m["tool_calls"][0]["function"]["arguments"]["content"] for m in out if m.get("tool_calls")]
-        self.assertTrue(all("5000 characters" in a for a in args[:2])); self.assertEqual([big] * 3, args[2:])
+        args = [m["tool_calls"][0]["function"]["arguments"] for m in out if m.get("tool_calls")]
+        self.assertTrue(all("content" not in a and a["path"] for a in args[:2]))  # left out, with nothing a model could copy (1.21.2)
+        self.assertEqual([big] * 3, [a["content"] for a in args[2:]])
         self.assertEqual(big, history[1]["tool_calls"][0]["function"]["arguments"]["content"])  # the chat itself keeps everything
 
     def test_small_edits_are_kept(self):

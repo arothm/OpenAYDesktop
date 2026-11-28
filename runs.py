@@ -51,6 +51,7 @@ import collections
 import copy
 import itertools
 import json
+import re
 import os
 import secrets
 import threading
@@ -80,7 +81,7 @@ MAX_TASKS = 20                # update_tasks: items in a chat's task list
 FROM_CHAT = '[Message from the chat "%s" (id %s). You can answer with message_chat.]\n'
 MAX_TOOL_CALLS_PER_STEP = 25  # more in one model response is a runaway loop (1.17 diagnostics: one step asked for 3,481)
 KEEP_WRITES = 3               # the newest assistant steps whose write/edit arguments are sent in full
-STUB_ARG_CHARS = 300          # older write/edit arguments longer than this are replaced by a short note
+STUB_ARG_CHARS = 300          # older write/edit arguments longer than this are left out of requests (lighten)
 STALE_READ_BATCH = 20_000     # superseded file reads are left out in batches of at least this many tokens (each batch
                               # changes an old message once, so Ollama's cache of the request start is rebuilt rarely)
 MAX_STEER_CHARS = 100_000  # a message typed while a reply runs
@@ -1581,6 +1582,35 @@ class Run:
         why = " (a reply that a message started can't start another)" if start else ""
         return 'Delivered to "%s"; it reads it at its next reply%s.' % (title, why)
 
+    def list_subtasks(self, idx):
+        """Every subtask of this chat (from this reply or earlier ones): status, model, size and its latest message."""
+        srv = self.srv
+        kids = [c for c in srv.list_chats() if c.get("parentId") == self.chat_id]
+        self.update(idx, display="%d subtask%s" % (len(kids), "" if len(kids) == 1 else "s"))
+        if not kids:
+            return "This chat has no subtasks."
+        live = self.engine.statuses()
+        words = {"running": "running", "waiting": "waiting for the user's approval", "paused": "paused (low balance)", "wrapping": "wrapping up"}
+        lines = []
+        for c in kids:
+            cid, run = c["id"], self.engine.runs.get(c["id"])
+            if cid in live:
+                state = "asking you a question (answer with message_subtask)" if run is not None and run.question is not None else words.get(live[cid], live[cid])
+                state += ", %d steps so far" % run.steps if run is not None else ""
+            else:
+                state = {"stopped": "stopped", "error": "ended with an error"}.get(getattr(run, "outcome", None), "finished")
+            try:
+                chat = srv.load_chat(cid)
+            except (OSError, ValueError):
+                continue
+            msgs = chat.get("messages") or []
+            last = next((m for m in reversed(msgs) if m.get("role") == "assistant" and (m.get("content") or m.get("error"))), {})
+            said = " ".join(str(last.get("content") or last.get("error") or "").split())[:240]
+            unread = " Its result is unread (wait_subtasks)." if cid in self.pending else ""
+            lines.append('- "%s" (id %s): %s · %s · %d messages.%s%s' % (c.get("title", ""), cid, state, chat.get("model", ""), len(msgs), unread,
+                                                                         (" Latest: " + said) if said else ""))
+        return "This chat's subtasks (%d):\n%s" % (len(kids), "\n".join(lines))
+
     def read_subtask(self, idx, args):
         """The parent reads the latest part of one of its subtasks' chats (its live copy while it runs)."""
         srv = self.srv
@@ -1823,6 +1853,8 @@ class Run:
                 out = self.rename_subtask(idx, args)
             elif name == "read_subtask":
                 out = self.read_subtask(idx, args)
+            elif name == "list_subtasks":
+                out = self.list_subtasks(idx)
             elif name == "update_tasks":
                 out = self.update_tasks(idx, args)
             elif name == "start_process":
@@ -1946,30 +1978,33 @@ def _norm_path(p):
     return os.path.normcase(os.path.normpath(p)) if p else ""
 
 
+HISTORY_NOTE = re.compile(r"^\s*\[\d+ characters, sent earlier; read the file to see its current text\]\s*$")
+
+
 def lighten(history):
     """The history as sent to the model (the chat itself keeps everything):
-    - write/edit calls older than the newest KEEP_WRITES tool steps carry a short note instead of the file text,
-      which is in the file (and the model can read it again);
+    - write/edit calls older than the newest KEEP_WRITES tool steps leave their file text out (it's in the file, and the
+      model can read it again). The text is removed, not replaced by a note: models copied such notes into new writes.
+      Writes that did copy the old note (1.17.1-1.21.1) are cleaned the same way, at any age;
     - file reads marked stale (Run.mark_stale_reads) carry a note instead of their old content.
     A message changes only once, as it ages, so the start of the request stays the same for Ollama's cache."""
     steps = [i for i, m in enumerate(history) if m.get("role") == "assistant" and m.get("tool_calls")]
     old = set(steps[:-KEEP_WRITES]) if len(steps) > KEEP_WRITES else set()
-    for i in old:
+    for i in steps:
         m = history[i]
-        calls = []
+        calls, changed = [], False
         for call in m["tool_calls"]:
             fn = (call or {}).get("function") or {}
             args = fn.get("arguments")
             keys = STUBBED_ARGS.get(fn.get("name"), ())
-            if isinstance(args, dict) and any(len(str(args.get(k) or "")) > STUB_ARG_CHARS for k in keys):
-                args = dict(args)
-                for k in keys:
-                    v = str(args.get(k) or "")
-                    if len(v) > STUB_ARG_CHARS:
-                        args[k] = "[%d characters, sent earlier; read the file to see its current text]" % len(v)
-                call = dict(call, function=dict(fn, arguments=args))
+            drop = [k for k in keys if isinstance(args, dict) and isinstance(args.get(k), str)
+                    and ((i in old and len(args[k]) > STUB_ARG_CHARS) or HISTORY_NOTE.match(args[k]))]
+            if drop:
+                args = {k: v for k, v in args.items() if k not in drop}
+                call = dict(call, function=dict(fn, arguments=args)); changed = True
             calls.append(call)
-        history[i] = dict(m, tool_calls=calls)
+        if changed:
+            history[i] = dict(m, tool_calls=calls)
     for i, m in enumerate(history):
         if m.get("role") == "tool" and m.get("stale"):
             history[i] = dict(m, content="[An older read of %s, left out: the file was read or changed again later in this chat.]"

@@ -1,3 +1,15 @@
+# Open AY Desktop 1.21.2
+
+## Fixed
+- **Models wrote a ~70-character note into files instead of their content.** Since 1.17.1 the history sent to the model replaced the text of older file writes with a short note, and models copied that note into new writes (159 of 594 writes in one project). Older write calls now leave their text out entirely, notes already copied are cleaned out of the history, and a write whose content is that note, or a write with no content, is refused with a clear message, leaving the file untouched.
+- **The main chat saw only some of its subtasks.** New `list_subtasks` lists all of them, from this reply or earlier ones, with their status, model, whether their result is unread, and their latest message.
+
+## Verification
+- 280 automated tests (4 new).
+- The packaged-app smoke test.
+
+---
+
 # Open AY Desktop 1.21.1
 
 ## Changed
