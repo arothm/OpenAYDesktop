@@ -832,7 +832,7 @@ body.resizing iframe, body.resizing webview { pointer-events: none; }
 .browser-bar .input { height: 32px; font-size: 12.5px; flex: 1; }
 .browser-host { flex: 1; min-height: 0; position: relative; border-radius: 12px; overflow: hidden; background: #fff; box-shadow: inset 0 0 0 1px var(--line); }
 .browser-host .empty-note { padding: 18px; color: #555; }
-.browser-view { position: absolute; inset: 0; width: 100%; height: 100%; display: flex; }  /* Electron's <webview> must stay flex, or its page stays 150px tall */
+.br-frame { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: top center; cursor: default; user-select: none; -webkit-user-drag: none; }
 .proc-out { margin: -2px 0 8px; max-height: 220px; overflow: auto; padding: 8px 10px; border-radius: 8px; background: var(--code); font: 11.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .task-run .help.mono { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -844,3 +844,11 @@ body.resizing iframe, body.resizing webview { pointer-events: none; }
 .conn-tools { display: grid; gap: 6px; max-height: 260px; overflow: auto; padding: 8px 10px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); }
 .conn-tools > div { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: 12.5px; }
 .conn-tools .help { flex-basis: 100%; margin: 0; }
+
+/* 1.21 browser: off-screen tabs, live view */
+.browser-host { background: var(--code); }
+.browser-host:focus { outline: none; box-shadow: inset 0 0 0 1.5px var(--accent); }
+.browser-host .empty-note { color: var(--muted); }
+.browser-bar .settings-select.slim { width: 150px; height: 32px; font-size: 12px; }
+.term-tab .dot.run { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: pulse 1.4s ease-out infinite; }
+#tabBrowser.live::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 5px; border-radius: 50%; background: var(--accent); vertical-align: middle; animation: pulse 1.4s ease-out infinite; }

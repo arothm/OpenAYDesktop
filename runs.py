@@ -73,6 +73,9 @@ MANUAL_WHY = "This chat is in Manual mode, so file operations ask first. Change 
 
 PROCESS_FIRST_WAIT = 4.0      # start_process: seconds of early output returned (a crash on start shows at once)
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]", "::1")
+UPDATE_PAUSE = "Paused to install an app update. It continues by itself after the restart."
+RESUME_NOTE = ("[Open AY Desktop restarted to install an update (now version %s) while you were working on this. "
+               "Continue where you left off; your last step may have been cut short, so check before repeating it.%s]")
 MAX_TASKS = 20                # update_tasks: items in a chat's task list
 FROM_CHAT = '[Message from the chat "%s" (id %s). You can answer with message_chat.]\n'
 MAX_TOOL_CALLS_PER_STEP = 25  # more in one model response is a runaway loop (1.17 diagnostics: one step asked for 3,481)
@@ -177,6 +180,8 @@ class Channel:
 
 
 class Engine:
+    restarting = False  # set by pause_for_restart: replies stop at their next safe point
+
     def __init__(self, srv):
         self.srv = srv
         self.lock = threading.Lock()
@@ -236,12 +241,11 @@ class Engine:
         run.thread.start()
         return run
 
-    def steer(self, chat_id, text):
-        """A message the user sent while a reply runs in this chat: the reply reads it before its next step.
-        Returns True when queued, False when no reply takes it (none is running, or it is just finishing)."""
+    def steer(self, chat_id, text, images=None, documents=None):
+        """A message the user sent while a reply runs in this chat (with any pictures and documents): the reply reads it
+        before its next step. Returns True when queued, False when no reply takes it (none is running, or it's finishing)."""
         text = str(text or "").strip()
-        if not text:
-            raise RunError("The message is empty.")
+        message = user_message(text, images, documents)
         if len(text) > MAX_STEER_CHARS:
             raise RunError("A message sent during a reply can be at most %d characters." % MAX_STEER_CHARS)
         run = self.active(chat_id)
@@ -250,11 +254,36 @@ class Engine:
         with run.lock:
             if run.inbox_closed:
                 return False
-            run.inbox.append({"user": text})
+            run.inbox.append({"user": text, "message": message})
         with run.news:  # wakes a reply that is waiting for its subtasks
             run.news.notify_all()
         run.publish({"type": "queued", "count": sum(1 for m in run.inbox if isinstance(m, dict))})
         return True
+
+    def pause_for_restart(self, wait=60):
+        """Before the app restarts for an update: every reply stops at its next safe point (between steps), within
+        `wait` seconds; replies waiting for you, for the balance or for a parent's answer stop at once. Returns the main
+        chats to continue after the restart, with the subtasks that were stopped under them."""
+        self.restarting = True
+        live = [r for r in list(self.runs.values()) if r.alive]
+        for r in live:
+            if r.approval or r.status in ("waiting", "paused") or r.question is not None:
+                r.paused_for_update = True
+                r.cancel()
+        end = time.time() + wait
+        for r in live:
+            r.thread.join(max(0.0, end - time.time()))
+        for r in live:
+            if r.alive:
+                r.paused_for_update = True
+        self.stop_all(wait=5)
+        out = []
+        for r in live:
+            if r.parent is None and r.paused_for_update:
+                kids = [self.runs[c] for c in r.children if c in self.runs]
+                out.append({"chatId": r.chat_id, "title": r.chat.get("title", ""), "plan": r.plan, "think": r.think,
+                            "subtasks": [{"id": k.chat_id, "title": k.chat.get("title", "")} for k in kids if getattr(k, "paused_for_update", False)]})
+        return out
 
     def running_count(self):
         return sum(1 for r in list(self.runs.values()) if r.alive)
@@ -353,6 +382,7 @@ class Run:
         self.use_tools = True
         self.plan = bool(options.get("plan"))      # plan mode: read-only tools and a plan as the answer
         self.from_chat = isinstance(options.get("fromChat"), dict)  # started by another chat: can't start replies elsewhere
+        self.paused_for_update = False  # stopped by Engine.pause_for_restart (continued after the restart)
         self.compact_only = bool(options.get("compact"))  # "Compact": summarize older messages now, no reply
         self.compaction_failed = False             # summarize at most once per failed attempt per reply
         self.run_id = secrets.token_hex(6)         # tags file versions this reply kept, for "Undo this reply"
@@ -386,27 +416,13 @@ class Run:
                         raise RunError("That message can't be edited.")
                     del msgs[at:]
                 text = options.get("text") or ""
-                images = options.get("images") or []
-                docs = options.get("documents") or []
-                if not isinstance(text, str) or not isinstance(images, list) or not isinstance(docs, list):
-                    raise RunError("Invalid message.")
-                if len(images) > MAX_IMAGES or not all(isinstance(i, str) and 0 < len(i) <= MAX_IMAGE_CHARS for i in images):
-                    raise RunError("Attach at most %d images." % MAX_IMAGES)
-                if len(docs) > MAX_DOCUMENTS or not all(isinstance(d, dict) and isinstance(d.get("text"), str) and len(d["text"]) <= 300_000
-                                                         for d in docs):
-                    raise RunError("Attach at most %d documents." % MAX_DOCUMENTS)
-                if not text.strip() and not images and not docs:
-                    raise RunError("The message is empty.")
-                message = {"role": "user", "content": text}
-                if images:
-                    message["images"] = images
-                if docs:
-                    message["attachments"] = [{"name": str(d.get("name") or "file")[:200], "text": d["text"],
-                                               "chars": len(d["text"]), "note": str(d.get("note") or "")[:300]} for d in docs]
+                message = user_message(text, options.get("images"), options.get("documents"))
                 if options.get("plan"):
                     message["plan"] = True
                 if options.get("fromParent"):  # a message from the parent chat continues a finished subtask
                     message["auto"] = message["fromParent"] = True
+                if options.get("resumed"):  # continued by the app after it restarted for an update
+                    message["auto"] = message["resumed"] = True
                 sender = options.get("fromChat")
                 if isinstance(sender, dict):  # another main chat's message started this reply (message_chat)
                     message.update(auto=True, fromChat={"id": str(sender.get("id", "")), "title": str(sender.get("title", ""))[:100]},
@@ -586,6 +602,10 @@ class Run:
                 return
             cfg = srv.load_config(); limit = int(cfg.get("maxSteps", MAX_STEPS) or 0)
             for step in (range(limit) if limit else itertools.count()):
+                if self.engine.restarting:  # the app is restarting for an update: stop here, continue after it
+                    self.paused_for_update = True
+                    self.add({"role": "assistant", "content": "", "model": self.chat["model"], "error": UPDATE_PAUSE, "updatePause": True})
+                    break
                 if self.cancelled.is_set() or not self.balance_gate():
                     break
                 self.read_inbox()
@@ -1243,7 +1263,7 @@ class Run:
                 self.add({"role": "user", "auto": True, "fromChat": sender, "content": FROM_CHAT % (sender["title"], sender["id"]) + item["text"]})
             elif isinstance(item, dict):
                 self.d["steered"] += 1
-                self.add({"role": "user", "content": item["user"], "sentWhileRunning": True})
+                self.add(dict(item.get("message") or {"role": "user", "content": item["user"]}, sentWhileRunning=True))
             else:
                 self.add({"role": "user", "auto": True, "fromParent": True, "content": "[Message from the parent chat]\n" + item})
 
@@ -1396,13 +1416,13 @@ class Run:
                 raise srv.ToolError("Only pages on this PC (localhost) can be opened while web search is off for this chat.")
         current = url if op == "open" else srv.BROWSER.url
         external = bool(current) and not local(current)
-        if op in ("click", "type", "press") and external and pol["mode"] != "bypass":
+        if op in ("click", "type") and external and pol["mode"] != "bypass":
             self.ask(idx, {"title": "Let the model act on this web page?", "detail": "Page: %s\nAction: %s %s" % (current, op, json.dumps(args)[:300]),
                            "why": "It's a site on the internet. Clicking or typing there can submit forms or change things in your accounts."},
                      "The user didn't allow acting on this page.")
         if op == "screenshot" and "vision" not in (srv.model_info(self.chat["model"]).get("capabilities") or []):
             raise srv.ToolError("This model can't see images. Use browser_read for the page's text and controls.")
-        sent = {k: v for k, v in args.items() if k in ("ref", "text", "submit", "key")}
+        sent = {k: v for k, v in args.items() if k in ("ref", "text", "submit", "key", "new_tab", "full_page", "action", "tab", "size")}
         if op == "open":
             sent["url"] = url  # the checked, complete address
         result = srv.BROWSER.call(op, sent, cancelled=self.cancelled)
@@ -1414,10 +1434,19 @@ class Run:
         self.update(idx, display=str(result.get("url") or current or op)[:200])
         if op == "screenshot":
             self.pending_images.append(result.get("image", ""))
-            return "Took a screenshot of %s; it follows as an image." % (result.get("url") or "the page")
+            vp = result.get("viewport") or {}
+            return "Took a %sx%s screenshot of %s (%s view); it follows as an image." % (
+                result.get("width", "?"), result.get("height", "?"), result.get("url") or "the page", vp.get("name", "browser"))
+        if op == "tabs":
+            return "Browser tabs (* is the current one):\n" + ("\n".join(result.get("tabs") or []) or "(none open)")
+        if op == "viewport":
+            vp = result.get("viewport") or {}
+            return "The page is now %sx%s (%s%s)." % (vp.get("width"), vp.get("height"), vp.get("name"), ", mobile" if vp.get("mobile") else "")
         if op == "console":
             return "Console messages (newest last):\n" + ("\n".join(result.get("messages") or []) or "(none)")
-        text = "Page: %s\nTitle: %s\n" % (result.get("url", ""), result.get("title", ""))
+        vp = result.get("viewport") or {}
+        text = "Page: %s\nTitle: %s\nTab %s of %s, %sx%s (%s)\n" % (result.get("url", ""), result.get("title", ""), result.get("tab", 1), result.get("tabs", 1),
+                                                                 vp.get("width", "?"), vp.get("height", "?"), vp.get("name", "laptop"))
         if result.get("note"):
             text += result["note"] + "\n"
         els = result.get("elements") or []
@@ -1707,6 +1736,9 @@ class Run:
         title = chat.get("title", "Subtask")
         if child is not None and child.outcome == "stopped":
             text, failed = 'Subtask "%s" was stopped before it finished.' % title, True
+        elif answer.get("updatePause"):
+            text, failed = ('Subtask "%s" (id %s) was paused for an app update before finishing. Send it message_subtask '
+                            '(for example "Continue") to let it carry on.' % (title, child_id)), False
         elif answer.get("stepLimit"):
             text, failed = ('Subtask "%s" (id %s) paused at the step limit for one reply, before finishing. To let it carry on '
                             'where it stopped, send it message_subtask (for example "Continue").' % (title, child_id)), False
@@ -1941,6 +1973,26 @@ def lighten(history):
             history[i] = dict(m, content="[An older read of %s, left out: the file was read or changed again later in this chat.]"
                               % (m.get("display") or "this file"))
     return history
+
+
+def user_message(text, images=None, docs=None):
+    """A message from you, checked: its text, pictures (base64) and documents (their text, read by the window)."""
+    images, docs = images or [], docs or []
+    if not isinstance(text, str) or not isinstance(images, list) or not isinstance(docs, list):
+        raise RunError("Invalid message.")
+    if len(images) > MAX_IMAGES or not all(isinstance(i, str) and 0 < len(i) <= MAX_IMAGE_CHARS for i in images):
+        raise RunError("Attach at most %d images." % MAX_IMAGES)
+    if len(docs) > MAX_DOCUMENTS or not all(isinstance(d, dict) and isinstance(d.get("text"), str) and len(d["text"]) <= 300_000 for d in docs):
+        raise RunError("Attach at most %d documents." % MAX_DOCUMENTS)
+    if not text.strip() and not images and not docs:
+        raise RunError("The message is empty.")
+    message = {"role": "user", "content": text}
+    if images:
+        message["images"] = images
+    if docs:
+        message["attachments"] = [{"name": str(d.get("name") or "file")[:200], "text": d["text"],
+                                   "chars": len(d["text"]), "note": str(d.get("note") or "")[:300]} for d in docs]
+    return message
 
 
 def parse_call(call):

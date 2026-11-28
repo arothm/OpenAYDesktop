@@ -147,12 +147,12 @@ const PANES = { tasks: "#tasksPane", terminal: "#termPane", files: "#filesPane",
 const TAB_BTNS = { tasks: "#tabTasks", terminal: "#tabTerminal", files: "#tabFiles", preview: "#tabPreview", browser: "#tabBrowser" };
 function togglePanel(open) {
   const show = open ?? $("#panel").hidden; $("#panel").hidden = !show;
-  if (show) { setTab(panel.tab); }
+  if (show) { setTab(panel.tab); } else if (typeof brViewTell === "function") brViewTell();
 }
 function setTab(tab) {
   panel.tab = tab;
   for (const [t, sel] of Object.entries(PANES)) { $(sel).hidden = t !== tab; $(TAB_BTNS[t]).classList.toggle("primary", t === tab); }
-  refreshPanel(); renderTasksPane();
+  refreshPanel(); renderTasksPane(); if (typeof brViewTell === "function") brViewTell();
 }
 function writableFolders() { return (state.chat?.folders || []).filter((f) => f.write); }
 function refreshPanel() {
@@ -273,43 +273,68 @@ async function saveFile() {
 $("#fileSave").addEventListener("click", saveFile);
 $("#fileText").addEventListener("keydown", (e) => { if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); saveFile(); } });
 
-// ---------------------------------------------------------------- Browser: a <webview> you and the models can use (electron/main.js)
-const browser = { view: null, ready: null };
+// ---------------------------------------------------------------- Browser: off-screen tabs run by the desktop app (electron/main.js)
+// This tab is a live view of them: the app sends frames of the tab you're looking at, and your clicks, scrolling and
+// keys go to the page. The models use the same tabs, also while the window is in the tray.
+const B = window.openay?.browser;
+const br = { state: { tabs: [], active: null }, frame: null, moveAt: 0 };
+function brActive() { return br.state.tabs.find((t) => t.id === br.state.active) || null; }
+function brVisible() { return !$("#panel").hidden && panel.tab === "browser"; }
+function brViewTell() { if (!B) return; const t = brActive(); B.view(brVisible() && t ? t.id : null, $("#browserHost").clientWidth * devicePixelRatio).catch(() => {}); }
 function ensureBrowser() {
-  if (!window.openay?.browserExec) { $("#brNote").textContent = "The browser pane works in the desktop app."; $("#brUrl").disabled = true; return null; }
-  if (browser.view) return browser.ready;
-  const wv = document.createElement("webview"); wv.className = "browser-view"; wv.setAttribute("partition", "persist:openay-browser"); wv.src = "about:blank";
-  browser.ready = new Promise((ok) => wv.addEventListener("dom-ready", () => ok(wv), { once: true }));
-  const showUrl = () => { const u = wv.getURL(); if (u && u !== "about:blank") { $("#brUrl").value = u; $("#brNote").hidden = true; } };
-  wv.addEventListener("did-navigate", showUrl); wv.addEventListener("did-navigate-in-page", showUrl);
-  wv.addEventListener("did-fail-load", (e) => { if (e.errorCode !== -3 && e.isMainFrame) toast(`Couldn't open ${e.validatedURL}: ${e.errorDescription}`); });
-  $("#browserHost").append(wv); browser.view = wv;
-  return browser.ready;
+  if (!B) { $("#brNote").textContent = "The browser works in the desktop app."; $("#brUrl").disabled = $("#brSize").disabled = $("#brNewTab").disabled = true; return; }
+  B.state().then(drawBrowser).catch(() => {});
+}
+function drawBrowser(st) {
+  if (st) br.state = st;
+  const t = brActive();
+  $("#brTabs").innerHTML = br.state.tabs.map((x) => `<button type="button" role="tab" class="term-tab${x.active ? " on" : ""}" data-brtab="${esc(x.id)}" title="${esc(x.url)}">${x.loading ? '<span class="dot run"></span>' : ""}${esc((x.title || "New tab").slice(0, 24))}<span class="x" data-brclose="${esc(x.id)}" title="Close tab" aria-label="Close tab">×</span></button>`).join("");
+  if (document.activeElement !== $("#brUrl")) $("#brUrl").value = t && t.url !== "about:blank" ? t.url : "";
+  const sizes = [...$("#brSize").options].map((o) => o.value);
+  if (t && !sizes.includes(t.viewport.name)) $("#brSize").insertAdjacentHTML("beforeend", `<option value="${esc(t.viewport.name)}">${esc(t.viewport.name.replace("x", "×"))}</option>`);
+  if (t) $("#brSize").value = t.viewport.name;
+  $("#brSize").disabled = !t; $("#brBack").disabled = !t?.canGoBack; $("#brReload").disabled = !t;
+  $("#brNote").hidden = Boolean(t); $("#brFrame").hidden = !t;
+  if (!t) br.frame = null;
+  brViewTell();
+}
+if (B) {
+  B.onState(drawBrowser);
+  B.onFrame((f) => { if (f.tab !== br.state.active) return; br.frame = f; $("#brFrame").src = f.src; });
+  B.onActivity(() => { $("#tabBrowser").classList.add("live"); clearTimeout(br.liveTimer); br.liveTimer = setTimeout(() => $("#tabBrowser").classList.remove("live"), 4500); });
+  new ResizeObserver(brViewTell).observe($("#browserHost"));
 }
 function browserUrl(raw) { const v = raw.trim(); if (!v) return ""; if (/^https?:\/\//i.test(v)) return v; return (/^(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(v) ? "http://" : "https://") + v; }
-$("#brUrl").addEventListener("keydown", async (e) => {
-  if (e.key !== "Enter") return; const url = browserUrl($("#brUrl").value); if (!url) return;
-  const wv = await ensureBrowser(); if (wv) wv.loadURL(url).catch(() => {});
+$("#brUrl").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || !B) return; const url = browserUrl($("#brUrl").value); if (!url) return;
+  const t = brActive(); (t ? B.act("navigate", t.id, url) : B.act("new", "", url)).catch((err) => toast(err.message)); $("#browserHost").focus();
 });
-$("#brBack").addEventListener("click", () => { if (browser.view?.canGoBack()) browser.view.goBack(); });
-$("#brReload").addEventListener("click", () => browser.view?.reload());
-// The models' browser commands: the server holds them until this window asks (long poll), then gets the result
-(async function browserCommands() {
-  if (!window.openay?.browserExec) return;
-  for (;;) {
-    let cmd;
-    try { cmd = await api("/api/browser/next"); } catch { await new Promise((ok) => setTimeout(ok, 3000)); continue; }
-    if (!cmd?.id) continue;
-    let res;
-    try {
-      if ($("#panel").hidden || panel.tab !== "browser") { togglePanel(true); setTab("browser"); }
-      const wv = await ensureBrowser();
-      res = { id: cmd.id, ok: true, result: await window.openay.browserExec(wv.getWebContentsId(), cmd.op, cmd.args) };
-      if (res.result?.url) $("#brUrl").value = res.result.url;
-    } catch (e) { res = { id: cmd.id, ok: false, error: String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "") }; }
-    await api("/api/browser/result", { method: "POST", body: JSON.stringify(res) }).catch(() => {});
-  }
-})();
+$("#brNewTab").addEventListener("click", () => { B?.act("new", "", "").then(() => $("#brUrl").focus()); });
+$("#brTabs").addEventListener("click", (e) => {
+  const x = e.target.closest("[data-brclose]"); if (x) { B.act("close", x.dataset.brclose); return; }
+  const b = e.target.closest("[data-brtab]"); if (b) B.act("activate", b.dataset.brtab);
+});
+$("#brBack").addEventListener("click", () => { const t = brActive(); if (t) B.act("back", t.id); });
+$("#brReload").addEventListener("click", () => { const t = brActive(); if (t) B.act("reload", t.id); });
+$("#brSize").addEventListener("change", () => { const t = brActive(); if (t) B.act("viewport", t.id, $("#brSize").value); });
+// Your input on the live view: the picture is scaled to fit, so map back to the page's own pixels
+function brPoint(e) {
+  const t = brActive(); const vp = br.frame?.viewport || t?.viewport; if (!t || !vp) return null;
+  const r = $("#brFrame").getBoundingClientRect(); const scale = Math.min(r.width / vp.width, r.height / vp.height);
+  const ox = r.left + (r.width - vp.width * scale) / 2, oy = r.top;  // centred across, pinned to the top (.br-frame)
+  const x = (e.clientX - ox) / scale, y = (e.clientY - oy) / scale;
+  return x < 0 || y < 0 || x > vp.width || y > vp.height ? null : { tab: t.id, x, y };
+}
+const brMods = (e) => [e.ctrlKey && "control", e.shiftKey && "shift", e.altKey && "alt"].filter(Boolean);
+$("#brFrame").addEventListener("mousedown", (e) => e.preventDefault());  // keep the focus on the view, not the picture
+$("#brFrame").addEventListener("click", (e) => { const p = brPoint(e); if (p) { $("#browserHost").focus(); B.input(p.tab, { type: "click", x: p.x, y: p.y, mods: brMods(e) }); } });
+$("#brFrame").addEventListener("mousemove", (e) => { if (Date.now() - br.moveAt < 80) return; br.moveAt = Date.now(); const p = brPoint(e); if (p) B.input(p.tab, { type: "move", x: p.x, y: p.y }); });
+$("#browserHost").addEventListener("wheel", (e) => { const p = brPoint(e); if (!p) return; e.preventDefault(); B.input(p.tab, { type: "wheel", x: p.x, y: p.y, dx: e.deltaX, dy: e.deltaY }); }, { passive: false });
+$("#browserHost").addEventListener("keydown", (e) => {
+  const t = brActive(); if (!t || !B || ["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
+  if (e.ctrlKey && ["n", "b", "t", "j"].includes(e.key.toLowerCase())) return;  // the app's own shortcuts still work
+  e.preventDefault(); e.stopPropagation(); B.input(t.id, { type: "key", key: e.key, mods: brMods(e) });
+});
 
 // Preview: files this chat created or edited (from its tool steps), shown sandboxed (see server.preview_file)
 function changedFiles() {

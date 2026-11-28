@@ -1,3 +1,26 @@
+# Open AY Desktop 1.21.0
+
+## A new browser: works in the tray, with tabs and page sizes
+- **It runs off-screen in the app**, so models can use it (and take screenshots) with the window closed to the tray.
+- **Tabs:** the Browser panel has a tab strip; models get `browser_tabs` (list, switch, close) and can open pages in a new tab.
+- **Page sizes:** `desktop` (1920×1080), `laptop` (1366×768), `tablet`, `mobile` (a phone's screen and user agent) or any WIDTHxHEIGHT, from the panel's size picker or `browser_viewport`. A 1080p screenshot shows the page as a 1920×1080 screen would; `full_page` captures the whole height.
+- **The Browser panel is a live view** of the tab you pick: your clicks, scrolling and typing go to the page.
+
+## Replies keep going across updates
+- Before the app restarts into an update, running replies pause at a safe point (between steps) and continue by themselves after the relaunch, with a note; main chats are told which subtasks to continue.
+- New setting, **When an update has downloaded**: install when you quit (as before), or restart right away.
+- This starts with updates from 1.21.0 on (the version doing the update runs the pause).
+
+## Also
+- **Attachments on messages sent during a reply:** pictures and documents now go with them.
+
+## Verification
+- 276 automated tests (10 new).
+- In Electron: an off-screen tab at 1080p, a full-page screenshot with the window hidden, file:// refused, the Browser panel's live view, and typing into a page through the panel.
+- The packaged-app smoke test.
+
+---
+
 # Open AY Desktop 1.20.0
 
 ## New: MCP connectors

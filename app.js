@@ -421,7 +421,7 @@ function msgHTML(m, idx, isLast) {
   const model = !m._live && m.model && m.model !== currentModel() ? `<span>${esc(m.model)}</span>` : "";
   const wrap = m.wrapUp ? '<span class="wrapup-tag" title="Low balance: the model summarized its progress before pausing">wrap-up</span>' : "";
   const meta = model || stats || wrap ? `<div class="meta">${model}${model ? stats : stats.replace("· ", "")}${wrap}</div>` : "";
-  return `<div class="msg assistant${isLast ? " last" : ""}${pending ? " pending" : ""}${enter}" data-idx="${idx}">${meta}${thinking}<div class="content">${body}</div>${m.notice ? `<div class="notice">${esc(m.notice)}</div>` : ""}${m.error ? `<div class="err">${linkify(m.error)}</div>` : ""}${goOn}${planBtn}${undoBtn ? `<div class="reply-foot">${undoBtn}</div>` : ""}${m._live ? "" : `<div class="actions"><button class="icon-btn act-copy" type="button" title="Copy" aria-label="Copy">${ic("copy", "sm")}</button>${isLast ? `<button class="icon-btn act-regen" type="button" title="Regenerate" aria-label="Regenerate">${ic("redo", "sm")}</button>` : ""}</div>`}</div>`;
+  return `<div class="msg assistant${isLast ? " last" : ""}${pending ? " pending" : ""}${enter}" data-idx="${idx}">${meta}${thinking}<div class="content">${body}</div>${m.notice ? `<div class="notice">${esc(m.notice)}</div>` : ""}${m.error ? `<div class="${m.updatePause ? "notice" : "err"}">${m.updatePause ? esc(m.error) : linkify(m.error)}</div>` : ""}${goOn}${planBtn}${undoBtn ? `<div class="reply-foot">${undoBtn}</div>` : ""}${m._live ? "" : `<div class="actions"><button class="icon-btn act-copy" type="button" title="Copy" aria-label="Copy">${ic("copy", "sm")}</button>${isLast ? `<button class="icon-btn act-regen" type="button" title="Regenerate" aria-label="Regenerate">${ic("redo", "sm")}</button>` : ""}</div>`}</div>`;
 }
 // For each turn's answer: the replies (run IDs) that changed files in it, and whether it was asked in plan mode
 let turnMeta = {};
@@ -508,9 +508,10 @@ function nearBottom() { const s = $("#scroller"); return state.follow || s.scrol
 $("#scroller").addEventListener("wheel", (e) => { if (e.deltaY < 0) state.follow = false; }, { passive: true });
 $("#scroller").addEventListener("keydown", (e) => { if (["PageUp", "ArrowUp", "Home"].includes(e.key)) state.follow = false; });
 function scrollBottom(force) { const s = $("#scroller"); if (force || nearBottom()) s.scrollTop = s.scrollHeight; }
+function hasDraft() { return Boolean($("#input").value.trim() || state.attachments.length || state.documents.length); }
 function updateSendBtn() {
   const b = $("#sendBtn");
-  const stopping = busy() && !$("#input").value.trim();  // while a reply runs, a typed message is sent to it; otherwise Stop
+  const stopping = busy() && !hasDraft();  // while a reply runs, a written or attached message is sent to it; otherwise Stop
   b.classList.toggle("stop", stopping);
   if (b.dataset.icon !== (stopping ? "stop" : "send")) { b.dataset.icon = stopping ? "stop" : "send"; b.innerHTML = ic(b.dataset.icon); }
   if (stopping) { b.title = "Stop"; b.setAttribute("aria-label", "Stop"); b.disabled = false; }
@@ -521,17 +522,25 @@ function updateSendBtn() {
 function thinkOption() { const t = $("#thinkSel").value; return t === "default" ? null : t === "true" ? true : t === "false" ? false : t; }
 // A message typed while a reply runs goes to that reply, which reads it before its next step (runs.Engine.steer)
 async function steer(text) {
-  if (!text || !state.chat) return;
-  if (state.attachments.length || state.documents.length) { toast("Attachments can be sent when this reply finishes"); return; }
-  $("#input").value = ""; autoGrow(); updateSendBtn();
+  const images = state.attachments.slice(); const docs = state.documents.slice();
+  if ((!text && !images.length && !docs.length) || !state.chat) return;
+  if (docs.some((d) => d.loading)) { toast("Wait for the attached documents to finish reading"); return; }
+  $("#input").value = ""; autoGrow(); state.attachments = []; renderAttachments(); state.documents = []; renderDocs(); updateSendBtn();
   try {
-    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ chatId: state.chat.id, text, steer: true, think: thinkOption() }) });
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ chatId: state.chat.id, text, steer: true, think: thinkOption(), images,
+      documents: docs.map((d) => ({ name: d.name, text: d.text, note: d.note })) }) });
     toast(r.queued ? "Sent. The reply reads it before its next step." : "Sent");
-  } catch (e) { toast(e.message); if (!$("#input").value) { $("#input").value = text; autoGrow(); updateSendBtn(); } }
+  } catch (e) {  // put it back so nothing is lost
+    toast(e.message);
+    if (!$("#input").value) { $("#input").value = text; autoGrow(); }
+    if (!state.attachments.length) { state.attachments = images; renderAttachments(); }
+    if (!state.documents.length) { state.documents = docs; renderDocs(); }
+    updateSendBtn();
+  }
 }
 async function send(override) {
   const text = override ?? $("#input").value.trim();
-  if (busy()) { if (override === undefined && state.chat) steer(text); return; }
+  if (busy()) { if (override === undefined && state.chat) steer(text); return; }  // text, pictures and documents go to the running reply
   if (!text && !state.attachments.length && !state.documents.length) return;
   if (state.documents.some((d) => d.loading)) { toast("Wait for the attached documents to finish reading"); return; }
   const model = currentModel(); if (!model) { toast("Pick a cloud model first"); openModelMenu(true); return; }
@@ -704,6 +713,7 @@ function openSettings(tab, opts) {
   $("#autoUpdate").checked = c.autoUpdate !== false; $("#quickEntry").checked = c.quickEntry !== false;
   $("#quickEntry").closest(".perm").hidden = !window.openay?.isElectron;
   $("#keepInTray").checked = c.keepInTray === true; $("#startAtLogin").checked = c.startAtLogin === true;
+  $("#updateRestart").value = c.updateRestart === "now" ? "now" : "quit"; $("#updateRestart").closest(".perm").hidden = !window.openay?.updates;
   $("#chatMessages").checked = c.chatMessages === true; $("#notifyOn").checked = c.notifications !== false; $("#browserTools").checked = c.browserTools !== false;
   $("#notifyOn").closest(".perm").hidden = !window.openay?.notify;
   for (const id of ["#keepInTray", "#startAtLogin"]) $(id).closest(".perm").hidden = !window.openay?.setBackground;
@@ -722,7 +732,8 @@ function renderUpdateState(s) {
   const st = $("#updateStatus"), meter = $("#updateMeter");
   const text = { dev: "Updates install in the installed app (this is a development copy).", idle: "Checks for updates a few seconds after start, then every 6 hours.",
     checking: "Checking for updates…", current: "You have the latest version.", available: `Version ${s.latest} is available.`,
-    downloading: `Downloading version ${s.latest || ""}… ${s.percent || 0}%`, ready: `Version ${s.latest} is ready. It installs when you restart the app.`,
+    downloading: `Downloading version ${s.latest || ""}… ${s.percent || 0}%`, ready: `Version ${s.latest} is ready. It installs when you restart the app; running replies pause and continue after it.`,
+    restarting: "Pausing running replies at a safe point, then restarting to install the update…",
     error: "Couldn't check for updates: " + (s.error || "unknown error") }[s.state] || "";
   st.textContent = text; meter.hidden = s.state !== "downloading";
   if (s.state === "downloading") meter.querySelector("i").style.width = (s.percent || 0) + "%";
@@ -781,7 +792,7 @@ async function saveSettings() {
                  allowedCommands: $("#allowedCommands").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
                  contextBudget: budget, autoUpdate: $("#autoUpdate").checked, quickEntry: $("#quickEntry").checked,
                  keepInTray: $("#keepInTray").checked, startAtLogin: $("#startAtLogin").checked,
-                 chatMessages: $("#chatMessages").checked, notifications: $("#notifyOn").checked, browserTools: $("#browserTools").checked };
+                 updateRestart: $("#updateRestart").value, chatMessages: $("#chatMessages").checked, notifications: $("#notifyOn").checked, browserTools: $("#browserTools").checked };
   if (state.defaultsLoaded) body.sessionDefaults = readDefaults();
   const key = $("#apiKey").value.trim(); if (key) body.apiKey = key;
   if (state.clearKey && !key) body.clearApiKey = true;
@@ -789,7 +800,7 @@ async function saveSettings() {
     if (state.memoryLoaded !== null && $("#globalMemory").value !== state.memoryLoaded)
       await api("/api/memory", { method: "POST", body: JSON.stringify({ scope: "global", text: $("#globalMemory").value }) });
     const saved = await api("/api/config", { method: "POST", body: JSON.stringify(body) }); const oldDefault = state.config.defaultModel; state.config = saved;
-    if (window.openay?.updates) { window.openay.updates.setAuto(saved.autoUpdate !== false); window.openay.setQuickEntry(saved.quickEntry !== false); }
+    if (window.openay?.updates) { window.openay.updates.setAuto(saved.autoUpdate !== false); window.openay.setQuickEntry(saved.quickEntry !== false); window.openay.updates.setRestart?.(saved.updateRestart); }
     if (window.openay?.setBackground) window.openay.setBackground({ keepInTray: saved.keepInTray === true, startAtLogin: saved.startAtLogin === true });
     if (!state.chat && oldDefault !== saved.defaultModel) { state.selectedModel = saved.defaultModel || state.models[0]?.name || ""; renderMessages(); updateModelBtn(); }
     closeSettings(); await loadModels(); loadUsage(); toast("Settings saved");
@@ -1112,7 +1123,7 @@ function autoGrow() { const t = $("#input"); t.style.height = "auto"; t.style.he
 $("#input").addEventListener("input", () => { autoGrow(); updateSendBtn(); });
 $("#input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
 $("#input").addEventListener("paste", (e) => { const files = [...(e.clipboardData?.files || [])]; if (files.length) { e.preventDefault(); addFiles(files); } });
-$("#sendBtn").addEventListener("click", () => (busy() && !$("#input").value.trim()) ? stop() : send()); $("#attachBtn").addEventListener("click", () => $("#fileInput").click());
+$("#sendBtn").addEventListener("click", () => (busy() && !hasDraft()) ? stop() : send()); $("#attachBtn").addEventListener("click", () => $("#fileInput").click());
 $("#fileInput").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
 $("#attachments").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { state.attachments.splice(+b.dataset.i, 1); renderAttachments(); } });
 $("#docList").addEventListener("click", (e) => { const b = e.target.closest("[data-doc]"); if (b) { state.documents.splice(+b.dataset.doc, 1); renderDocs(); } });

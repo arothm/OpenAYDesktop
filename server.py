@@ -44,7 +44,7 @@ import skills
 import web
 
 APP_NAME = "Open AY Desktop"
-APP_VERSION = "1.20.0"
+APP_VERSION = "1.21.0"
 APP_SLUG = "open-ay-desktop"
 REPOSITORY = "arothm/OpenAYDesktop"
 RELEASES_URL = "https://github.com/%s/releases/latest" % REPOSITORY
@@ -68,6 +68,7 @@ DEFAULT_CONFIG = {"apiKey": "", "defaultModel": "", "think": "default",
                   "sessionDefaults": {},
                   "diagnostics": True,
                   "chatMessages": False,  # main chats may message each other (list_chats, message_chat)
+                  "updateRestart": "quit",  # when an update has downloaded: "quit" = install when you quit, "now" = restart now (replies pause and resume)
                   "browserTools": True,   # main chats get the browser pane tools (browser_open, browser_read, ...)
                   "connectors": [],       # MCP servers (Settings > Connectors; see mcp.py and the connector functions)
                   "notifications": True}  # Electron: a desktop notification when a reply finishes or needs approval  # record anonymous diagnostics on this PC (Settings > Diagnostics; never sent anywhere)  # what new chats start with: {"capabilities": {...}, "skills": [...]}; see session_defaults
@@ -437,12 +438,12 @@ class Browser:
         with self.cond:
             self.results[str(body.get("id", ""))] = body; self.cond.notify_all()
 
-    def window_open(self):
+    def window_open(self):  # the desktop app is running (its main process asks for commands, also from the tray)
         return time.time() - self.last_poll < 40
 
     def call(self, op, args, timeout=45, cancelled=None):
         if not self.window_open():
-            raise ToolError("The browser pane needs the app's window open (it can be in the background, but not closed to the tray).")
+            raise ToolError("The browser needs the Open AY Desktop app running (the window can be closed to the tray).")
         with self.busy:
             cid = secrets.token_hex(6)
             with self.cond:
@@ -609,6 +610,51 @@ def mcp_tool(name):
     cid, tool, ro = _mcp_names[name]
     try: return connector(cid), tool, ro
     except ValueError: raise ToolError("That connector was removed.")
+
+
+# Restarting for an update: pause running replies, continue them after the relaunch --------------------------
+
+RESUME_FOR = 6 * 3600  # a saved list older than this is dropped instead of continued
+
+
+def resume_path():
+    return os.path.join(data_root(), "resume.json")
+
+
+def prepare_restart(wait=60):
+    """The app is about to restart into an update: pause every reply at a safe point and remember the chats."""
+    chats = ENGINE.pause_for_restart(wait)
+    if chats:
+        atomic_write_text(resume_path(), json.dumps({"at": int(time.time()), "from": APP_VERSION, "chats": chats}, indent=2))
+    diag("update_pause", replies=len(chats))
+    return chats
+
+
+def resume_after_restart():
+    """At start: continue the chats paused for an update (each gets a short note), once."""
+    try:
+        with open(resume_path(), encoding="utf-8") as f: saved = json.load(f)
+    except (OSError, ValueError): return []
+    try: os.remove(resume_path())
+    except OSError: pass
+    if not isinstance(saved, dict) or time.time() - float(saved.get("at") or 0) > RESUME_FOR: return []
+    done = []
+    for rec in saved.get("chats") or []:
+        cid = str((rec or {}).get("chatId") or "")
+        try: chat_path(cid); load_chat(cid)
+        except (OSError, ValueError): continue
+        if ENGINE.busy(cid): continue
+        kids = rec.get("subtasks") or []
+        extra = (" Your subtasks %s were paused too: send each one message_subtask to let it continue." %
+                 ", ".join('"%s" (id %s)' % (k.get("title", ""), k.get("id", "")) for k in kids)) if kids else ""
+        think = rec.get("think") if rec.get("think") in (True, False, "low", "medium", "high") else None
+        try:
+            ENGINE.start(cid, {"text": runs.RESUME_NOTE % (APP_VERSION, extra), "resumed": True, "plan": bool(rec.get("plan")), "think": think})
+            done.append(cid)
+        except runs.RunError:
+            continue
+    diag("update_resume", replies=len(done))
+    return done
 
 
 def chat_messages_on():
@@ -979,7 +1025,7 @@ REVIEWED_TOOLS = ("write_file", "edit_file")
 
 READ_ONLY_TOOLS = {"list_directory", "read_file", "search_files", "web_search", "web_fetch", "git_status", "git_diff", "git_log",
                    "git_show", "git_branches", "gh_pr_list", "read_memory", "read_skill_file", "read_subtask",
-                   "update_tasks", "list_chats", "process_output", "read_terminal", "browser_open", "browser_read", "browser_console", "browser_screenshot"}
+                   "update_tasks", "list_chats", "process_output", "read_terminal", "browser_open", "browser_read", "browser_console", "browser_screenshot", "browser_tabs", "browser_viewport"}
 
 
 def tool_specs(cfg, plan=False):
@@ -1093,15 +1139,18 @@ def tool_specs(cfg, plan=False):
             specs.append(fn("read_terminal", "Read the latest output of the user's terminal tab in this chat (tab: 1 = first; default the last).",
                             {"tab": i, "lines": i}, []))
     if not cfg.get("parentId") and load_config().get("browserTools", True) is not False:
-        specs.append(fn("browser_open", "Open a page in the browser pane (your app on localhost, or a site when web search is on). Returns its text and controls.", {"url": s}, ["url"]))
+        specs.append(fn("browser_open", "Open a page (localhost, or any site with web search on); new_tab keeps the current tab. Returns its text and controls.", {"url": s, "new_tab": b}, ["url"]))
+        specs.append(fn("browser_tabs", "List the browser's tabs, or switch to or close one by number.",
+                        {"action": {"type": "string", "enum": ["list", "switch", "close"]}, "tab": i}, []))
+        specs.append(fn("browser_viewport", "Page size: desktop (1920x1080), laptop (1366x768), tablet, mobile (a phone), or WIDTHxHEIGHT.", {"size": s}, ["size"]))
         specs.append(fn("browser_read", "The browser pane's current page: text and numbered controls.", {}, []))
         specs.append(fn("browser_click", "Click a control on the page by its ref from browser_read.", {"ref": i}, ["ref"]))
         specs.append(fn("browser_type", "Type into a field by its ref; submit=true presses Enter after.", {"ref": i, "text": s, "submit": b}, ["ref", "text"]))
         specs.append(fn("browser_console", "Recent messages and errors from the page's console.", {}, []))
         if "vision" in (model_info(cfg.get("model") or "").get("capabilities") or []):
-            specs.append(fn("browser_screenshot", "A screenshot of the browser pane, to check how the page looks.", {}, []))
-    specs.append(fn("update_tasks", "Keep a short task list for multi-step work; the user sees it. Send the whole list each time, "
-                    "marking each task pending, in_progress or done as you go.",
+            specs.append(fn("browser_screenshot", "A screenshot of the page at its size; full_page for the whole height.", {"full_page": b}, []))
+    specs.append(fn("update_tasks", "Keep a short task list the user sees, for multi-step work. Send the whole list each time, "
+                    "each task pending, in_progress or done.",
                     {"tasks": {"type": "array", "items": {"type": "object", "properties": {"title": s, "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}}}}},
                     ["tasks"]))
     if not cfg.get("parentId") and chat_messages_on():
@@ -1830,6 +1879,9 @@ class Handler(BaseHTTPRequestHandler):
                 if "contextBudget" in body:
                     if body["contextBudget"] not in context_budget.BUDGETS: return self._json({"error": "Unknown context budget."}, 400)
                     cfg["contextBudget"] = body["contextBudget"]
+                if "updateRestart" in body:
+                    if body["updateRestart"] not in ("quit", "now"): return self._json({"error": "updateRestart must be quit or now."}, 400)
+                    cfg["updateRestart"] = body["updateRestart"]
                 for k in ("autoUpdate", "quickEntry", "keepInTray", "startAtLogin", "diagnostics", "chatMessages", "notifications", "browserTools"):
                     if k in body:
                         if not isinstance(body[k], bool): return self._json({"error": "%s must be true or false." % k}, 400)
@@ -1846,10 +1898,11 @@ class Handler(BaseHTTPRequestHandler):
         elif p == "/api/runs" and body.get("steer"):  # typed while a reply runs: it reads it before its next step
             chat_id = body.get("chatId", "")
             try:
-                if ENGINE.steer(chat_id, body.get("text")): return self._json({"ok": True, "queued": True})
+                if ENGINE.steer(chat_id, body.get("text"), body.get("images"), body.get("documents")): return self._json({"ok": True, "queued": True})
                 end = time.time() + 15  # the reply is just finishing: send it as a new message when it has
                 while ENGINE.active(chat_id) and time.time() < end: time.sleep(0.2)
-                ENGINE.start(chat_id, {"text": body.get("text"), "think": body.get("think")}); self._json({"ok": True, "queued": False})
+                ENGINE.start(chat_id, {"text": body.get("text"), "images": body.get("images"), "documents": body.get("documents"),
+                                       "think": body.get("think")}); self._json({"ok": True, "queued": False})
             except runs.RunError as e: self._json({"error": str(e)}, 409 if "already running" in str(e) else 400)
             except (OSError, ValueError) as e: self._json({"error": str(e) or "bad request"}, 400)
         elif p == "/api/runs":
@@ -1900,6 +1953,10 @@ class Handler(BaseHTTPRequestHandler):
         elif p == "/api/connectors":
             try: save_connector(body); self._json({"connectors": public_connectors()})
             except ValueError as e: self._json({"error": str(e)}, 400)
+        elif p == "/api/restart/prepare":  # the Electron shell, before it restarts into an update
+            try: wait = max(0, min(int(body.get("wait") or 60), 300))
+            except (TypeError, ValueError): wait = 60
+            chats = prepare_restart(wait); self._json({"paused": len(chats)})
         elif p == "/api/connectors/delete":
             delete_connector(str(body.get("id") or "")); self._json({"connectors": public_connectors()})
         elif p == "/api/connectors/test":
@@ -2125,6 +2182,7 @@ def main():
             global _last_ping
             _last_ping = time.time() + 30; threading.Thread(target=watchdog, args=(httpd, 180), daemon=True).start()
     diag("app", **app_info())
+    threading.Timer(4, resume_after_restart).start()  # chats paused for an update continue (the window needn't be open)
     if sys.stdout: print("%s %s running at %s" % (APP_NAME, APP_VERSION, url), flush=True)
     httpd.serve_forever()
 

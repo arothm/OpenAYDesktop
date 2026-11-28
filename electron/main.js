@@ -59,20 +59,20 @@ async function start() {
   ipcMain.handle("update-download", () => updates.download());
   ipcMain.handle("update-install", () => updates.install());
   ipcMain.handle("update-auto", (_e, on) => updates.setAuto(Boolean(on)));
+  ipcMain.handle("update-restart", (_e, mode) => updates.setRestart(mode === "now" ? "now" : "quit"));
   ipcMain.handle("update-state", () => updates.state);
   ipcMain.handle("background", (_e, opts) => setBackground(opts || {}));
   ipcMain.handle("notify", (_e, n) => notify(n || {}));
-  ipcMain.handle("browser-exec", (e, id, op, args) => {
-    if (!win || e.sender !== win.webContents) throw new Error("Not allowed.");
-    return browserExec(id, String(op), args);
-  });
+  browserIpc();
   try {
     origin = (DEV && (await findRunningServer())) || (await startServer());
     createWindow();
+    if (!SMOKE) browserCommands();  // the models' browser commands, also while the window is in the tray
     const cfg = await fetch(origin + "/api/config").then((r) => r.json()).catch(() => ({}));
     setQuickEntry(cfg.quickEntry !== false);
     setBackground({ keepInTray: cfg.keepInTray === true, startAtLogin: cfg.startAtLogin === true });
     if (HIDDEN) ensureTray();
+    updates.restartNow = cfg.updateRestart === "now";
     updates.start(cfg.autoUpdate !== false);
   } catch (e) {
     dialog.showErrorBox("Open AY Desktop", String(e.message || e));
@@ -145,11 +145,9 @@ function createWindow() {
     width: 1200, height: 820, minWidth: 720, minHeight: 520, title: "Open AY Desktop", icon: ICON,
     show: false, backgroundColor: nativeTheme.shouldUseDarkColors ? "#0E0F12" : "#F7F8FA", autoHideMenuBar: true,
     // backgroundThrottling off: hidden in the tray, the page still notices replies finishing (desktop notifications)
-    // webviewTag: the side panel's browser pane (guests are locked down in guardWebviews)
-    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, webviewTag: true },
+    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
   });
   win.removeMenu();
-  guardWebviews(win.webContents);
   const external = (url) => { if (/^https:\/\//i.test(url)) shell.openExternal(url); };
   win.webContents.setWindowOpenHandler(({ url }) => { external(url); return { action: "deny" }; });
   win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith(origin + "/")) { e.preventDefault(); external(url); } });
@@ -286,7 +284,10 @@ const updates = {
     u.on("update-available", (i) => this.send({ state: u.autoDownload ? "downloading" : "available", latest: i.version, percent: 0 }));
     u.on("update-not-available", () => this.send({ state: "current", checkedAt: Date.now() }));
     u.on("download-progress", (p) => this.send({ state: "downloading", percent: Math.round(p.percent || 0) }));
-    u.on("update-downloaded", (i) => this.send({ state: "ready", latest: i.version }));
+    u.on("update-downloaded", (i) => {
+      this.send({ state: "ready", latest: i.version });
+      if (this.restartNow) setTimeout(() => this.install(), 3000);  // Settings: restart right away (replies pause, then continue)
+    });
     u.on("error", (e) => { if (!this.quiet) this.send({ state: "error", error: String((e && e.message) || e).split("\n")[0].slice(0, 300) }); });
     setTimeout(() => this.check(false), 15000);
     setInterval(() => this.check(false), 6 * 3600 * 1000);
@@ -308,13 +309,23 @@ const updates = {
     try { await this.updater.downloadUpdate(); } catch (e) { this.send({ state: "error", error: String(e.message || e).slice(0, 300) }); }
     return this.state;
   },
-  install() {
-    if (!this.updater || this.state.state !== "ready") return false;
-    // Stop the server first (the installer replaces its files), then restart into the new version.
+  async install() {
+    if (!this.updater || this.state.state !== "ready" || this.restarting) return false;
+    this.restarting = true;
+    // Running replies stop at a safe point and are remembered; the new version continues them when it starts
+    // (server.prepare_restart / resume_after_restart). Then the server stops (the installer replaces its files) and
+    // the app restarts into the new version.
+    this.send({ state: "restarting" });
+    try {
+      await fetch(origin + "/api/restart/prepare", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                     body: JSON.stringify({ wait: 60 }), signal: AbortSignal.timeout(90000) });
+    } catch { /* restart anyway: anything still running stops as before */ }
     quit(() => this.updater.quitAndInstall(true, true));
     return true;
   },
+  restartNow: false,
   setAuto(on) { if (this.updater) this.updater.autoDownload = on; return on; },
+  setRestart(mode) { this.restartNow = mode === "now"; if (this.restartNow && this.state.state === "ready") setTimeout(() => this.install(), 3000); return mode; },
 };
 
 // ---------------------------------------------------------------- quick entry, dictation, export
@@ -360,33 +371,16 @@ function dictate() {
   });
 }
 
-// ---------------------------------------------------------------- the browser pane (a <webview> in the side panel)
-// The page asks for one with webviewTag; every guest is locked down here (no preload, no Node, sandboxed, its own
-// session with no permissions) and may only show http(s) pages. The model's browser tools reach it through
-// browserExec: the window long-polls the app's server for a command and hands it to this code, which runs it in
-// the guest and sends back the result.
+// ---------------------------------------------------------------- the browser: off-screen tabs run here, not in the page
+// Each tab is a hidden, off-screen window, so it works with the app's window in the tray and can be any size (a 1080p
+// desktop, a laptop, a tablet or a phone with mobile emulation). The models' browser tools reach it through the app's
+// server: this process long-polls /api/browser/next and posts the result. The side panel's Browser tab is a live view
+// (frames are sent only while you look at it) that forwards your clicks, scrolling and typing.
+// Tabs are locked down: their own session with every permission refused, no preload or Node, sandboxed, http(s) only.
 const BROWSER_PARTITION = "persist:openay-browser";
-const consoleLogs = new Map();  // guest webContents id -> recent console messages
-
-function guardWebviews(contents) {
-  contents.on("will-attach-webview", (e, prefs, params) => {
-    delete prefs.preload; delete prefs.preloadURL;
-    Object.assign(prefs, { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, backgroundThrottling: false });
-    params.partition = BROWSER_PARTITION;
-    if (params.src && !/^(https?:|about:blank)/i.test(params.src)) e.preventDefault();
-  });
-  contents.on("did-attach-webview", (_e, guest) => {
-    guest.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) guest.loadURL(url); return { action: "deny" }; });  // pop-ups open in place
-    guest.on("will-navigate", (e, url) => { if (!/^https?:/i.test(url)) e.preventDefault(); });
-    const logs = []; consoleLogs.set(guest.id, logs);
-    guest.on("console-message", (ev) => {
-      const level = ev.level || "log"; const msg = ev.message || "";
-      logs.push(`[${level}] ${String(msg).slice(0, 500)}${ev.lineNumber ? ` (line ${ev.lineNumber})` : ""}`); if (logs.length > 100) logs.shift();
-    });
-    guest.on("destroyed", () => consoleLogs.delete(guest.id));
-  });
-  session.fromPartition(BROWSER_PARTITION).setPermissionRequestHandler((_wc, _perm, allow) => allow(false));
-}
+const VIEWPORTS = { desktop: [1920, 1080, false], laptop: [1366, 768, false], tablet: [820, 1180, true], mobile: [390, 844, true] };
+const MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36";
+const browser = { tabs: new Map(), order: [], active: null, seq: 0, viewer: { tab: null, width: 0 }, timer: null, desktopUA: "" };
 
 const SNAPSHOT = `(() => {
   const vis = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; };
@@ -406,20 +400,104 @@ const SNAPSHOT = `(() => {
   return { url: location.href, title: document.title, elements: els, text };
 })()`;
 
-function guestFor(id) {
-  const wc = require("electron").webContents.fromId(Number(id));
-  if (!wc || wc.isDestroyed() || wc.getType() !== "webview" || !win || wc.hostWebContents !== win.webContents) throw new Error("The browser pane isn't ready.");
-  return wc;
+function tabInfo(t, i) {
+  return { id: t.id, n: i + 1, title: t.wc.getTitle() || "New tab", url: t.wc.getURL() || "", active: t.id === browser.active,
+           loading: t.wc.isLoading(), viewport: t.viewport, canGoBack: t.wc.navigationHistory?.canGoBack?.() ?? t.wc.canGoBack() };
+}
+function browserState() { return { tabs: browser.order.map((id, i) => tabInfo(browser.tabs.get(id), i)), active: browser.active }; }
+function sendState() { if (win && !win.isDestroyed()) win.webContents.send("browser-state", browserState()); }
+
+function viewportOf(size) {
+  let name = String(size || "laptop").toLowerCase(), w, h, mobile;
+  const m = name.match(/^(\d{3,4})\s*[x×]\s*(\d{3,4})$/);
+  if (m) { w = Math.min(3840, Math.max(320, +m[1])); h = Math.min(2400, Math.max(320, +m[2])); mobile = w < 600; name = `${w}x${h}`; }
+  else { if (!VIEWPORTS[name]) name = "laptop"; [w, h, mobile] = VIEWPORTS[name]; }
+  return { name, width: w, height: h, mobile };
+}
+// Electron hangs a tab's first load if screen emulation is on before it, and breaks screenshots if the window is resized
+// before it: a new tab is made at its size, loads about:blank once, and only then gets its emulation (t.ready).
+function newTab(url, size = "laptop") {
+  const vp = viewportOf(size);
+  const w = new BrowserWindow({ show: false, width: vp.width, height: vp.height, useContentSize: true,
+    webPreferences: { offscreen: true, partition: BROWSER_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
+  const t = { id: "b" + (++browser.seq), win: w, wc: w.webContents, viewport: vp, logs: [], image: null, dirty: false, loaded: false };
+  if (!browser.desktopUA) browser.desktopUA = t.wc.getUserAgent();
+  t.wc.setFrameRate(15);
+  t.wc.setWindowOpenHandler(({ url: u }) => { if (/^https?:/i.test(u)) { const n = newTab(u, t.viewport.name); browser.active = n.id; sendState(); } return { action: "deny" }; });
+  t.wc.on("will-navigate", (e, u) => { if (!/^https?:/i.test(u)) e.preventDefault(); });
+  t.wc.on("console-message", (ev) => { t.logs.push(`[${ev.level || "log"}] ${String(ev.message || "").slice(0, 500)}${ev.lineNumber ? ` (line ${ev.lineNumber})` : ""}`); if (t.logs.length > 100) t.logs.shift(); });
+  t.wc.on("paint", (_e, _dirty, image) => { t.image = image; t.dirty = true; });
+  for (const ev of ["did-navigate", "did-navigate-in-page", "page-title-updated", "did-stop-loading"]) t.wc.on(ev, sendState);
+  browser.tabs.set(t.id, t); browser.order.push(t.id); browser.active = t.id;
+  if (vp.mobile) t.wc.setUserAgent(MOBILE_UA);
+  t.ready = t.wc.loadURL("about:blank").catch(() => {}).then(() => { t.loaded = true; applyViewport(t); });
+  t.wc.on("did-finish-load", () => { if (t.loaded) applyViewport(t, true); });  // keep the emulation across pages
+  if (url) t.ready.then(() => t.wc.loadURL(url)).catch(() => {});
+  sendState();
+  return t;
+}
+function applyViewport(t, emulationOnly) {
+  if (!t.loaded || t.win.isDestroyed()) return;
+  const { width: w, height: h, mobile } = t.viewport;
+  if (!emulationOnly) t.win.setContentSize(w, h);
+  t.wc.enableDeviceEmulation({ screenPosition: mobile ? "mobile" : "desktop", screenSize: { width: w, height: h }, viewSize: { width: w, height: h },
+                               deviceScaleFactor: 1, viewPosition: { x: 0, y: 0 }, scale: 1 });
+  t.wc.invalidate();
+}
+function setViewport(t, size) {
+  const before = t.viewport; t.viewport = viewportOf(size);
+  if (before.mobile !== t.viewport.mobile) t.wc.setUserAgent(t.viewport.mobile ? MOBILE_UA : browser.desktopUA);  // pages see it from their next load
+  applyViewport(t);
+}
+function closeTab(id) {
+  const t = browser.tabs.get(id); if (!t) return;
+  browser.tabs.delete(id); browser.order = browser.order.filter((x) => x !== id);
+  if (browser.active === id) browser.active = browser.order.at(-1) || null;
+  if (!t.win.isDestroyed()) t.win.destroy();
+  sendState();
+}
+function activeTab(create) {
+  const t = browser.tabs.get(browser.active);
+  if (t) return t;
+  if (create) return newTab("");
+  throw new Error("No browser tab is open. Use browser_open first.");
 }
 function settle(wc, ms = 600) {
   return new Promise((resolve) => setTimeout(() => {
     if (!wc.isLoading()) return resolve();
-    const t = setTimeout(resolve, 10000); wc.once("did-stop-loading", () => { clearTimeout(t); resolve(); });
+    const tm = setTimeout(resolve, 10000); wc.once("did-stop-loading", () => { clearTimeout(tm); resolve(); });
   }, ms));
 }
-async function browserExec(id, op, args) {
-  const wc = guestFor(id); args = args || {};
+async function capture(t, fullPage) {
+  const { width, height } = t.viewport;
+  if (fullPage) {
+    const total = await t.wc.executeJavaScript("Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)").catch(() => height);
+    const tall = Math.min(Math.max(height, total || height), 8000);
+    if (tall > height) { t.win.setContentSize(width, tall); t.wc.enableDeviceEmulation({ screenPosition: t.viewport.mobile ? "mobile" : "desktop", screenSize: { width, height: tall }, viewSize: { width, height: tall }, deviceScaleFactor: 1, viewPosition: { x: 0, y: 0 }, scale: 1 }); await new Promise((r) => setTimeout(r, 500)); }
+    try { const img = await t.wc.capturePage(); return img; } finally { if (tall > height) applyViewport(t); }
+  }
+  return t.wc.capturePage();
+}
+
+// The models' commands (from the app's server) and the panel's own actions
+async function browserExec(op, args) {
+  args = args || {};
   const ref = (r) => `document.querySelector('[data-oay-ref="${Number(r) || 0}"]')`;
+  if (op === "tabs") {
+    const action = String(args.action || "list");
+    if (action === "switch" || action === "close") {
+      const id = browser.order[(Number(args.tab) || 0) - 1]; if (!id) throw new Error(`There's no tab ${args.tab}.`);
+      if (action === "close") closeTab(id); else { browser.active = id; sendState(); }
+    }
+    const st = browserState(); const cur = browser.tabs.get(browser.active);
+    return { url: cur ? cur.wc.getURL() : "", tabs: st.tabs.map((x) => `${x.active ? "*" : " "} ${x.n}. ${x.title} — ${x.url} (${x.viewport.name})`) };
+  }
+  if (op === "viewport") {
+    const t = activeTab(true); await t.ready; setViewport(t, args.size); sendState(); await settle(t.wc, 400);
+    return { url: t.wc.getURL(), viewport: t.viewport };
+  }
+  const t = op === "open" ? (args.new_tab || !browser.tabs.get(browser.active) ? newTab("") : activeTab()) : activeTab();
+  const wc = t.wc; await t.ready;
   if (op === "open") {
     const url = String(args.url || "");
     if (!/^https?:\/\//i.test(url)) throw new Error("Only http:// and https:// pages can be opened.");
@@ -435,14 +513,79 @@ async function browserExec(id, op, args) {
     await wc.insertText(String(args.text || ""));
     if (args.submit) { for (const type of ["keyDown", "char", "keyUp"]) wc.sendInputEvent({ type, keyCode: type === "char" ? "\r" : "Enter" }); await settle(wc); }
   } else if (op === "screenshot") {
-    let img = await wc.capturePage(); const { width } = img.getSize();
-    if (width > 1280) img = img.resize({ width: 1280 });
-    return { url: wc.getURL(), image: img.toJPEG(75).toString("base64") };
+    let img = await capture(t, Boolean(args.full_page)); const size = img.getSize();
+    if (size.width > 1920) img = img.resize({ width: 1920 });
+    return { url: wc.getURL(), image: img.toJPEG(72).toString("base64"), width: size.width, height: size.height, viewport: t.viewport };
   } else if (op === "console") {
-    return { url: wc.getURL(), messages: (consoleLogs.get(wc.id) || []).slice(-40) };
+    return { url: wc.getURL(), messages: t.logs.slice(-40) };
   } else if (op !== "read") throw new Error("Unknown browser command.");
+  sendState();
   const snap = await wc.executeJavaScript(SNAPSHOT);
-  return snap;
+  return Object.assign(snap, { viewport: t.viewport, tab: browser.order.indexOf(t.id) + 1, tabs: browser.order.length });
+}
+async function browserCommands() {
+  while (!quitting) {
+    let cmd;
+    try { cmd = await fetch(origin + "/api/browser/next", { signal: AbortSignal.timeout(40000) }).then((r) => r.json()); }
+    catch { await new Promise((r) => setTimeout(r, 3000)); continue; }
+    if (!cmd || !cmd.id) continue;
+    let res;
+    try { res = { id: cmd.id, ok: true, result: await browserExec(String(cmd.op), cmd.args) }; }
+    catch (e) { res = { id: cmd.id, ok: false, error: String(e && e.message || e) }; }
+    if (win && !win.isDestroyed()) win.webContents.send("browser-activity", { op: cmd.op });
+    await fetch(origin + "/api/browser/result", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(res) }).catch(() => {});
+  }
+}
+// Live frames for the panel: only the tab you're looking at, only while the window is visible, at most ~7 a second
+function startFrames() {
+  if (browser.timer) return;
+  browser.timer = setInterval(() => {
+    const t = browser.tabs.get(browser.viewer.tab);
+    if (!t || !t.dirty || !t.image || !win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) return;
+    t.dirty = false;
+    let img = t.image; const w = Math.max(200, Math.min(t.viewport.width, Math.round(browser.viewer.width || t.viewport.width)));
+    if (img.getSize().width > w) img = img.resize({ width: w });
+    win.webContents.send("browser-frame", { tab: t.id, src: "data:image/jpeg;base64," + img.toJPEG(70).toString("base64"), viewport: t.viewport });
+  }, 140);
+}
+const KEY_NAMES = { ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down", " ": "Space" };
+function browserInput(id, ev) {
+  const t = browser.tabs.get(id); if (!t || !ev) return;
+  const wc = t.wc; const x = Math.round(ev.x || 0), y = Math.round(ev.y || 0);
+  const mods = (ev.mods || []).filter((m) => ["control", "shift", "alt", "meta"].includes(m));
+  if (ev.type === "click") {
+    wc.focus();
+    wc.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1, modifiers: mods });
+    wc.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1, modifiers: mods });
+  } else if (ev.type === "move") wc.sendInputEvent({ type: "mouseMove", x, y });
+  else if (ev.type === "wheel") wc.sendInputEvent({ type: "mouseWheel", x, y, deltaX: -(ev.dx || 0), deltaY: -(ev.dy || 0), canScroll: true });
+  else if (ev.type === "key") {
+    const key = String(ev.key || "");
+    if (key.length === 1 && !mods.includes("control") && !mods.includes("meta")) { wc.sendInputEvent({ type: "char", keyCode: key }); return; }
+    if (mods.includes("control") && key.toLowerCase() === "v") { wc.paste(); return; }
+    const code = KEY_NAMES[key] || key;
+    wc.sendInputEvent({ type: "keyDown", keyCode: code, modifiers: mods }); wc.sendInputEvent({ type: "keyUp", keyCode: code, modifiers: mods });
+  }
+}
+function browserIpc() {
+  session.fromPartition(BROWSER_PARTITION).setPermissionRequestHandler((_wc, _perm, allow) => allow(false));
+  const own = (e) => { if (!win || e.sender !== win.webContents) throw new Error("Not allowed."); };
+  ipcMain.handle("browser-state", (e) => { own(e); return browserState(); });
+  ipcMain.handle("browser-view", (e, id, width) => { own(e); browser.viewer = { tab: id ? String(id) : null, width: Number(width) || 0 }; const t = browser.tabs.get(browser.viewer.tab); if (t) { t.dirty = true; t.wc.invalidate(); } startFrames(); });
+  ipcMain.handle("browser-input", (e, id, ev) => { own(e); browserInput(String(id), ev); });
+  ipcMain.handle("browser-do", async (e, action, id, value) => {
+    own(e);
+    const t = browser.tabs.get(String(id || ""));
+    if (action === "new") { const n = newTab(/^https?:/i.test(value || "") ? value : "", browser.tabs.get(browser.active)?.viewport.name); return n.id; }
+    if (!t) return null;
+    if (action === "close") closeTab(t.id);
+    else if (action === "activate") { browser.active = t.id; sendState(); }
+    else if (action === "navigate" && /^https?:\/\//i.test(String(value || ""))) t.wc.loadURL(String(value)).catch(() => {});
+    else if (action === "back" && t.wc.canGoBack()) t.wc.goBack();
+    else if (action === "reload") t.wc.reload();
+    else if (action === "viewport") { await t.ready; setViewport(t, value); sendState(); }
+    return t.id;
+  });
 }
 
 // A desktop notification for a reply that finished or needs approval; clicking it opens that chat
@@ -469,21 +612,18 @@ async function smokeReport() {
   const page = await win.webContents.executeJavaScript(
     "JSON.stringify({ title: document.title, bridge: Boolean(window.openay && window.openay.isElectron), node: typeof require })");
   const apiInfo = await info(origin);
-  // The browser pane: create the view in the side panel, open one of the app's own pages, read its controls
-  let browser;
+  // The browser: an off-screen tab at 1080p, open one of the app's own pages, read it, a screenshot, file:// refused,
+  // and the same with the window hidden (as in the tray)
+  let browserCheck;  // not "browser": that's the browser's own state
   try {
-    browser = await win.webContents.executeJavaScript(`(async () => {
-      togglePanel(true); setTab("browser"); const wv = await ensureBrowser();
-      const opened = await window.openay.browserExec(wv.getWebContentsId(), "open", { url: location.origin + "/terminal.html" });
-      const read = await window.openay.browserExec(wv.getWebContentsId(), "read", {});
-      let blocked = ""; try { await window.openay.browserExec(wv.getWebContentsId(), "open", { url: "file:///C:/Windows/win.ini" }); } catch (e) { blocked = "refused"; }
-      await new Promise((ok) => setTimeout(ok, 300));
-      const host = document.querySelector("#browserHost").getBoundingClientRect(); const box = wv.getBoundingClientRect();
-      const inner = await wv.executeJavaScript("innerHeight");
-      return { url: opened.url, title: read.title, hasText: typeof read.text === "string", file: blocked,
-               fills: { host: Math.round(host.height), view: Math.round(box.height), page: inner, display: getComputedStyle(wv).display } };
-    })()`);
-  } catch (e) { browser = { error: String(e.message || e) }; }
-  process.stdout.write(`SMOKE ${JSON.stringify({ origin, ownServer: Boolean(server), python: pythonUsed, page: JSON.parse(page), server: apiInfo, browser })}\n`);
+    const opened = await browserExec("open", { url: origin + "/terminal.html", new_tab: true });
+    await browserExec("viewport", { size: "desktop" });
+    const shot = await browserExec("screenshot", {});
+    let blocked = ""; try { await browserExec("open", { url: "file:///C:/Windows/win.ini" }); } catch { blocked = "refused"; }
+    win.hide(); await new Promise((r) => setTimeout(r, 300));
+    const hidden = await browserExec("screenshot", { full_page: true });
+    browserCheck = { url: opened.url, title: opened.title, shot: [shot.width, shot.height], hiddenShot: [hidden.width, hidden.height], jpegBytes: shot.image.length, file: blocked };
+  } catch (e) { browserCheck = { error: String(e.message || e) }; }
+  process.stdout.write(`SMOKE ${JSON.stringify({ origin, ownServer: Boolean(server), python: pythonUsed, page: JSON.parse(page), server: apiInfo, browser: browserCheck })}\n`);
   quit();
 }

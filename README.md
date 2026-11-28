@@ -3,7 +3,7 @@
 A lightweight desktop chat app for **Ollama Cloud**. It runs as an **Electron** desktop app, with a local Python 3 server (standard library only) doing the work. It can also still open in an Edge or Chrome app window without Electron. There is no frontend framework or build step for the interface itself.
 
 - **Application:** Open AY Desktop
-- **Version:** 1.20.0
+- **Version:** 1.21.0
 - **Repository:** https://github.com/arothm/OpenAYDesktop
 - **Ollama connection:** direct to https://ollama.com, using an Ollama API key
 
@@ -185,12 +185,20 @@ A chat with a shared folder with **Allow edits** gets `run_command`: one command
 
 **Background processes.** For things that keep running, such as a dev server or a file watcher, the model uses `start_process` (same rules and approvals as `run_command`; it returns the first few seconds of output), `process_output` and `stop_process`. At most 5 run per chat. They show in the Tasks panel with their output and a **Stop** button, and stop when the chat is deleted or the app quits.
 
-## The browser pane
-With **Browser pane tools** on (Settings > Session defaults, on by default), main chats can drive the browser in the side panel to check what they build: `browser_open`, `browser_read` (the page's text and numbered controls), `browser_click`, `browser_type`, `browser_console` (the page's console messages and errors), and `browser_screenshot` for models that can see images.
+## The browser
+The app has its own browser: tabs that run off-screen in the desktop app, so they keep working with the window closed to the tray, at any page size. The side panel's **Browser** tab is a live view of them: a tab strip, the address bar, a page-size picker, and the page itself, where your clicks, scrolling and typing go (click the page first). The view is scaled to fit; widen the panel to see more.
+
+With **Browser pane tools** on (Settings > Session defaults, on by default), main chats use the same tabs to check what they build:
+- `browser_open` (optionally in a new tab), `browser_read` (the page's text and numbered controls), `browser_click`, `browser_type`, `browser_console` (the page's console messages and errors);
+- `browser_tabs`: list the tabs, switch to one or close it;
+- `browser_viewport`: the page size, `desktop` (1920×1080), `laptop` (1366×768, the default), `tablet` (820×1180) or `mobile` (390×844, with a phone's screen and user agent), or any `WIDTHxHEIGHT`;
+- `browser_screenshot` for models that can see images, at the page's size, or the whole page height with `full_page` (up to 8,000 pixels). A 1080p screenshot shows the page as a 1920×1080 desktop screen would.
+
+Rules:
 - **Your app on this PC** (`localhost`, `127.0.0.1`) is always allowed, without asking.
 - **Other sites** need web search on for the chat, count as web content, and outside Bypass every click or typing there asks you first.
 - Only `http` and `https` pages open. The browser has its own session with no permissions (camera, location and so on are refused), separate from the app.
-- It needs the app's window open (it can be in the background); the model is told when it isn't.
+- It needs the desktop app running; the window can be closed to the tray. The model is told when the app isn't running.
 
 **Allowed commands** (Settings) are one per line:
 - `npm test` matches exactly `npm test`. The program name is compared without path or extension, so `npm.cmd test` also matches.
@@ -267,7 +275,7 @@ Each reply runs on the app's local server (`runs.py`): the model answers, calls 
 - **Switching chats or closing the window doesn't stop a reply.** Reopen the chat to see where it got to. The background server keeps running while any reply is in progress.
 - **Several chats can reply at the same time.** A pulsing dot in the sidebar marks chats that are replying, and an amber dot marks chats waiting for your approval.
 - **Above the message box**, a working line shows what the reply is doing (thinking, writing, reading a file, running a command, waiting for you) and for how long.
-- **You can write while it works.** Type and press Enter (the ■ button becomes send while there's text): the reply reads your message before its next step, and the working line shows it as waiting until then. A reply waiting for its subtasks reads it straight away. A reply that pauses at the step limit shows **Continue**.
+- **You can write while it works.** Type, or attach pictures and documents, and press Enter (the ■ button becomes send while there's something to send): the reply reads your message before its next step, and the working line shows it as waiting until then. A reply waiting for its subtasks reads it straight away. A reply that pauses at the step limit shows **Continue**.
 - **Stop** (the ■ button with an empty message box, or Escape in the message box) ends the current chat's reply, including one that's waiting for approval. Escape in a menu, a dialog or a rename only closes that.
 - **Temporary Ollama errors are retried.** When Ollama answers "busy" or a server error, or the connection drops before a reply finishes, the step is tried again after 3, 10 and 30 seconds, with a note in the reply. Only then does the reply stop with the error.
 - **Edit and resend** shows a banner. The earlier message and everything after it are replaced only when you send.
@@ -305,7 +313,7 @@ The row under the message box shows the chat's folders, Git level, a context gau
 - **Terminal** (Ctrl+J): real PowerShell terminals in tabs, opened in one of the chat's folders (or your home folder), with the app's environment minus the Ollama key. They keep running while you switch chats or close the window to the tray, and close when the chat is deleted or the app quits. Ctrl+C copies a selection (otherwise it interrupts), Ctrl+V pastes. The model can read the latest output with `read_terminal`, for example when you ask it about an error you just saw.
 - **Files:** browse the chat's shared folders, open a text file, edit it and save (Ctrl+S) where the folder allows edits. The earlier version goes to Trash, and a save is refused if the file changed since you opened it (say, a reply edited it).
 - **Preview** shows files the chat changed: HTML pages run in a sandbox with no access to the app, Markdown is rendered, and images and text are shown.
-- **Browser:** a browser in the side panel for checking your app (type `localhost:3000`) or any site. Models use it too; see *The browser pane* below.
+- **Browser:** a live view of the app's browser tabs, for checking your app (type `localhost:3000`) or any site at any page size. Models use the same tabs; see *The browser* below.
 - **Search** under New chat looks through every chat's messages, not just titles, and jumps to the matching message.
 - **Export** (top right) saves the chat as a Markdown file.
 - **Quick entry**: Ctrl+Alt+Space opens the app on a new chat from anywhere (Settings > App & updates).
@@ -313,6 +321,8 @@ The row under the message box shows the chat's folders, Git level, a context gau
 
 ## Software updates
 The installed app checks GitHub Releases at start and every 6 hours (Settings > App & updates > Check now). With **Install updates automatically** on, a new version downloads in the background and installs when the app closes. Otherwise Settings offers Download and Restart. Chats and settings are kept. Version 1.12.0 is the first with the updater, so moving from 1.11 or older needs one manual install.
+
+**Replies keep going across an update.** Before the app restarts into a new version (**Restart and update**, or right away when an update has downloaded if **When an update has downloaded** is set to *Restart right away*), running replies stop at their next safe point, between steps, so no tool call is cut in half. A reply mid-answer gets up to a minute to finish that step; replies waiting for your approval or for the balance stop at once. The app remembers those chats (`data/resume.json`), installs the update, and when it starts again each one continues by itself with a short note saying the app restarted. A main chat is also told which of its subtasks were paused, so it continues them. A list older than 6 hours is dropped instead. This starts with updates from 1.21.0 on: the version doing the update runs the pause.
 
 ## The window
 - **Sidebar:** New chat, search, the project switcher, your sessions (subtasks under their parent), and at the bottom the Ollama balance and Settings.

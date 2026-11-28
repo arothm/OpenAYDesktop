@@ -162,7 +162,7 @@ class BrowserTests(RunTestCase):
         cid = self.chat()
         self.script = [call("browser_open", url="localhost:3000"), say("ok")]
         chat = self.run_to_end(cid)
-        self.assertIn("needs the app's window open", next(m for m in chat["messages"] if m.get("tool_name") == "browser_open")["content"])
+        self.assertIn("needs the Open AY Desktop app running", next(m for m in chat["messages"] if m.get("tool_name") == "browser_open")["content"])
 
     def test_open_your_app_and_read_its_controls(self):
         self.window = FakeWindow({"open": {"title": "Shop", "elements": ["[1] button: Add to cart"], "text": "Welcome to the shop"}})
@@ -198,11 +198,11 @@ class BrowserTests(RunTestCase):
 
 
 class BrowserLayoutTests(unittest.TestCase):
-    def test_the_browser_view_stays_flex_so_the_page_fills_the_pane(self):
+    def test_the_live_view_fills_the_pane_and_keeps_the_page_shape(self):
         import re
         css = (Path(__file__).resolve().parents[1] / "styles.css").read_text(encoding="utf-8")
-        rule = re.search(r"\.browser-view \{([^}]*)\}", css).group(1)
-        self.assertIn("display: flex", rule)  # otherwise Electron's page inside stays 150px tall (1.19.0)
+        rule = re.search(r"\.br-frame \{([^}]*)\}", css).group(1)
+        self.assertIn("object-fit: contain", rule); self.assertIn("height: 100%", rule)  # 1.21: frames of an off-screen tab
 
 
 if __name__ == "__main__":
