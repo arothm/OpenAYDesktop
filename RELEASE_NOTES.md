@@ -1,3 +1,22 @@
+# Open AY Desktop 1.18.0
+
+## New
+- **Tasks panel** (the **Tasks** button at the top, or Ctrl+T): the model's task list for this chat, this chat's subtasks, and replies running in other chats, with their status, steps, time and model and an **Open** button. The button counts the replies running elsewhere.
+- **Live task list:** for work with several steps, the model keeps a short to-do list (`update_tasks`) and ticks it off; the working line says which task it's on.
+- **Messages between main chats** (off by default; Settings > Session defaults): a chat can list your other chats and send one a message. It can't read, rename or delete them. A replying chat reads the message before its next step; an idle one at its next reply, or straight away if asked. A reply started by a message can't start another.
+- **Desktop notifications** (Settings > App & updates): when a reply finishes or needs your approval while you're elsewhere or the window is in the tray. Click one to open the chat.
+- **Settings > Shortcuts** lists every keyboard shortcut; the hints on buttons are gone.
+
+## Fixed
+- A subtask that paused at the step limit looked failed to its parent. The parent is now told to continue it with `message_subtask`.
+
+## Verification
+- 242 automated tests (10 new).
+- A live check in the window with a fake model: the Tasks panel, a running reply in another chat, the Shortcuts page, the new settings and Ctrl+T.
+- The packaged-app smoke test.
+
+---
+
 # Open AY Desktop 1.17.1
 
 Fixes from the first diagnostics report, and three requests.

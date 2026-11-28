@@ -149,7 +149,8 @@ function togglePanel(open) {
 }
 function setTab(tab) {
   panel.tab = tab; $("#tabTerminal").classList.toggle("primary", tab === "terminal"); $("#tabPreview").classList.toggle("primary", tab === "preview");
-  $("#termPane").hidden = tab !== "terminal"; $("#previewPane").hidden = tab !== "preview"; refreshPanel();
+  $("#tabTasks").classList.toggle("primary", tab === "tasks"); $("#tasksPane").hidden = tab !== "tasks";
+  $("#termPane").hidden = tab !== "terminal"; $("#previewPane").hidden = tab !== "preview"; refreshPanel(); renderTasksPane();
 }
 function writableFolders() { return (state.chat?.folders || []).filter((f) => f.write); }
 function refreshPanel() {
@@ -235,6 +236,7 @@ async function showPreview() {
   } catch (e) { box.innerHTML = `<div class="empty-note">${esc(e.message)}</div>`; }
 }
 $("#previewPick").addEventListener("change", showPreview); $("#previewReload").addEventListener("click", showPreview);
+$("#tabTasks").addEventListener("click", () => setTab("tasks")); $("#tasksBtn").addEventListener("click", toggleTasks);
 $("#tabTerminal").addEventListener("click", () => setTab("terminal")); $("#tabPreview").addEventListener("click", () => setTab("preview"));
 $("#panelClose").addEventListener("click", () => togglePanel(false));
 addEventListener("keydown", (e) => { if (e.ctrlKey && e.key.toLowerCase() === "j") { e.preventDefault(); togglePanel(); } });
@@ -355,3 +357,47 @@ $("#diagExport").addEventListener("click", async () => {
   if (window.openay?.saveText) { const where = await window.openay.saveText(name, text, "json"); if (where) toast("Saved to " + where); return; }
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "application/json" })); a.download = name + ".json"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 });
+
+// ---------------------------------------------------------------- Tasks panel: the model's task list, this chat's subtasks, replies running now
+let tasksTimer = 0; let tasksActivity = {};
+function toggleTasks() {
+  const open = $("#panel").hidden || panel.tab !== "tasks";
+  if (open) { togglePanel(true); setTab("tasks"); } else togglePanel(false);
+}
+function tasksVisible() { return !$("#panel").hidden && panel.tab === "tasks"; }
+function updateTasksBadge() {
+  const id = state.chat?.id; const kids = id ? state.chats.filter((c) => c.parentId === id && state.runs[c.id]).length : 0;
+  const others = Object.keys(state.runs).filter((r) => r !== id && !state.chats.some((c) => c.id === r && c.parentId === id)).length;
+  const n = kids + others; const badge = $("#tasksCount"); badge.hidden = !n; badge.textContent = n ? String(n) : "";
+  $("#tasksBtn").title = n ? `${n} other repl${n === 1 ? "y" : "ies"} running` : "Tasks and replies running now";
+  if (tasksVisible()) renderTasksPane();
+}
+async function refreshTasksActivity() {
+  try { const r = await api("/api/activity"); tasksActivity = Object.fromEntries((r.active || []).map((a) => [a.chatId, a])); } catch { tasksActivity = {}; }
+}
+const TASK_ICON = { done: "check", in_progress: "play", pending: "clock" };
+const RUN_LABEL = { running: "running", waiting: "waiting for you", paused: "paused (balance)", wrapping: "wrapping up", asking: "asking its parent" };
+function fmtSecs(s) { return s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s || 0}s`; }
+function runRow(c, extra) {
+  const a = tasksActivity[c.id]; const st = state.runs[c.id];
+  const status = st ? (RUN_LABEL[a?.status] || RUN_LABEL[st] || st) : "finished";
+  const meta = a ? ` · ${a.steps} step${a.steps === 1 ? "" : "s"} · ${fmtSecs(a.seconds)} · ${esc(a.model || "")}` : "";
+  return `<div class="task-run${st ? " live" : ""}${st === "waiting" ? " waiting" : ""}"><span class="dot${st ? " run" : ""}"></span><div class="tr-text"><b>${esc(c.title || "Chat")}</b><span class="help">${status}${meta}${extra || ""}</span></div><button class="btn sm" type="button" data-open-chat="${esc(c.id)}">Open</button></div>`;
+}
+async function renderTasksPane() {
+  clearInterval(tasksTimer); tasksTimer = 0;
+  if (!tasksVisible()) return;
+  await refreshTasksActivity();
+  const chat = state.chat; const items = chat?.tasks?.items || [];
+  const done = items.filter((t) => t.status === "done").length;
+  const plan = items.length ? `<div class="task-list">${items.map((t) => `<div class="task ${t.status}">${ic(TASK_ICON[t.status] || "clock", "sm")}<span>${esc(t.title)}</span></div>`).join("")}</div>`
+    : '<div class="help">No task list yet. For work with several steps the model keeps one here and ticks tasks off as it goes.</div>';
+  const kids = chat ? state.chats.filter((c) => c.parentId === chat.id) : [];
+  const kidIds = new Set(kids.map((c) => c.id));
+  const others = Object.keys(state.runs).filter((id) => id !== chat?.id && !kidIds.has(id)).map((id) => state.chats.find((c) => c.id === id)).filter(Boolean);
+  $("#tasksBody").innerHTML = `<div class="group-label">Task list${items.length ? ` · ${done} of ${items.length} done` : ""}</div>${plan}
+    <div class="group-label">Subtasks of this chat</div>${kids.length ? kids.map((c) => runRow(c)).join("") : '<div class="help">None.</div>'}
+    <div class="group-label">Running in other chats</div>${others.length ? others.map((c) => runRow(c, c.parentId ? ` · subtask of ${esc(state.chats.find((p) => p.id === c.parentId)?.title || "a chat")}` : "")).join("") : '<div class="help">Nothing else is running.</div>'}`;
+  if (kids.some((c) => state.runs[c.id]) || others.length) tasksTimer = setTimeout(renderTasksPane, 2000);  // live steps and times
+}
+$("#tasksBody").addEventListener("click", (e) => { const b = e.target.closest("[data-open-chat]"); if (b) openChat(b.dataset.openChat); });

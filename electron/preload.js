@@ -1,6 +1,6 @@
 "use strict";
 // What the page can reach from Electron: the folder picker, saving an exported chat, dictation,
-// the quick-entry shortcut, running in the background and software updates. No Node, files or shell beyond these.
+// the quick-entry shortcut, running in the background, desktop notifications and software updates. No Node, files or shell beyond these.
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("openay", {
@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld("openay", {
   setQuickEntry: (on) => ipcRenderer.invoke("quick-entry", Boolean(on)),
   setBackground: (opts) => ipcRenderer.invoke("background", { keepInTray: Boolean(opts.keepInTray), startAtLogin: Boolean(opts.startAtLogin) }),
   onQuickEntry: (fn) => ipcRenderer.on("quick-entry", () => fn()),
+  notify: (n) => ipcRenderer.invoke("notify", { title: String(n.title || ""), body: String(n.body || ""), chatId: String(n.chatId || "") }),
+  onOpenChat: (fn) => ipcRenderer.on("open-chat", (_e, id) => fn(String(id))),
   updates: {
     state: () => ipcRenderer.invoke("update-state"),
     check: () => ipcRenderer.invoke("update-check"),

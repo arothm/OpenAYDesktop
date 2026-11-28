@@ -12,7 +12,7 @@
 //   - installs updates from GitHub Releases (electron-updater), as allowed in Settings,
 //   - registers the quick-entry shortcut (Ctrl+Alt+Space), dictation (Windows speech
 //     recognition) and saving exported chats.
-const { app, BrowserWindow, Tray, Menu, dialog, shell, ipcMain, nativeImage, nativeTheme, session, globalShortcut } = require("electron");
+const { app, BrowserWindow, Tray, Menu, Notification, dialog, shell, ipcMain, nativeImage, nativeTheme, session, globalShortcut } = require("electron");
 const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const net = require("net");
@@ -46,6 +46,7 @@ if (!SMOKE && !app.requestSingleInstanceLock()) {
 }
 
 async function start() {
+  if (process.platform === "win32") app.setAppUserModelId("com.arothm.openaydesktop");  // the installer's appId: Windows shows notifications under it
   session.defaultSession.setPermissionRequestHandler((_wc, permission, allow) => allow(permission === "clipboard-sanitized-write"));
   ipcMain.handle("pick-folder", async () => {
     const r = await dialog.showOpenDialog(win, { title: "Choose a folder to share with this chat", properties: ["openDirectory"] });
@@ -60,6 +61,7 @@ async function start() {
   ipcMain.handle("update-auto", (_e, on) => updates.setAuto(Boolean(on)));
   ipcMain.handle("update-state", () => updates.state);
   ipcMain.handle("background", (_e, opts) => setBackground(opts || {}));
+  ipcMain.handle("notify", (_e, n) => notify(n || {}));
   try {
     origin = (DEV && (await findRunningServer())) || (await startServer());
     createWindow();
@@ -138,7 +140,8 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1200, height: 820, minWidth: 720, minHeight: 520, title: "Open AY Desktop", icon: ICON,
     show: false, backgroundColor: nativeTheme.shouldUseDarkColors ? "#0E0F12" : "#F7F8FA", autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    // backgroundThrottling off: hidden in the tray, the page still notices replies finishing (desktop notifications)
+    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
   });
   win.removeMenu();
   const external = (url) => { if (/^https:\/\//i.test(url)) shell.openExternal(url); };
@@ -349,6 +352,15 @@ function dictate() {
         : "Dictation didn't work: " + first.slice(0, 200) });
     });
   });
+}
+
+// A desktop notification for a reply that finished or needs approval; clicking it opens that chat
+function notify({ title, body, chatId }) {
+  if (!Notification.isSupported()) return false;
+  const n = new Notification({ title: String(title || "Open AY Desktop").slice(0, 120), body: String(body || "").slice(0, 300), icon: ICON, silent: false });
+  n.on("click", () => { showWindow(); if (win && chatId) win.webContents.send("open-chat", String(chatId)); });
+  n.show();
+  return true;
 }
 
 async function saveText(name, text, ext) {

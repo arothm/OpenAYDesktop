@@ -71,6 +71,8 @@ ACTION_TITLES = {"create_folder": "Create a folder?", "copy_path": "Copy this it
                  "delete_path": "Move this item to the trash?", "restore_path": "Restore this item from the trash?"}
 MANUAL_WHY = "This chat is in Manual mode, so file operations ask first. Change the mode in Session settings."
 
+MAX_TASKS = 20                # update_tasks: items in a chat's task list
+FROM_CHAT = '[Message from the chat "%s" (id %s). You can answer with message_chat.]\n'
 MAX_TOOL_CALLS_PER_STEP = 25  # more in one model response is a runaway loop (1.17 diagnostics: one step asked for 3,481)
 KEEP_WRITES = 3               # the newest assistant steps whose write/edit arguments are sent in full
 STUB_ARG_CHARS = 300          # older write/edit arguments longer than this are replaced by a short note
@@ -347,6 +349,7 @@ class Run:
         self.response = None
         self.use_tools = True
         self.plan = bool(options.get("plan"))      # plan mode: read-only tools and a plan as the answer
+        self.from_chat = isinstance(options.get("fromChat"), dict)  # started by another chat: can't start replies elsewhere
         self.compact_only = bool(options.get("compact"))  # "Compact": summarize older messages now, no reply
         self.compaction_failed = False             # summarize at most once per failed attempt per reply
         self.run_id = secrets.token_hex(6)         # tags file versions this reply kept, for "Undo this reply"
@@ -401,6 +404,10 @@ class Run:
                     message["plan"] = True
                 if options.get("fromParent"):  # a message from the parent chat continues a finished subtask
                     message["auto"] = message["fromParent"] = True
+                sender = options.get("fromChat")
+                if isinstance(sender, dict):  # another main chat's message started this reply (message_chat)
+                    message.update(auto=True, fromChat={"id": str(sender.get("id", "")), "title": str(sender.get("title", ""))[:100]},
+                                   content=FROM_CHAT % (sender.get("title", ""), sender.get("id", "")) + text)
                 msgs.append(message)
             if not chat.get("model"):
                 raise RunError("Pick a model for this chat first.")
@@ -496,6 +503,7 @@ class Run:
             msgs = copy.deepcopy(self.chat["messages"])
             model, usage, context = self.chat.get("model"), copy.deepcopy(self.chat.get("usage")), copy.deepcopy(self.chat.get("context"))
             compaction = copy.deepcopy(self.chat.get("compaction"))
+            tasks = copy.deepcopy(self.chat.get("tasks"))
         with srv.chat_lock(self.chat_id):
             try:
                 disk = srv.load_chat(self.chat_id)
@@ -506,6 +514,7 @@ class Run:
             if context: disk["context"] = context
             if compaction: disk["compaction"] = compaction
             else: disk.pop("compaction", None)
+            if tasks: disk["tasks"] = tasks
             srv.save_chat(self.chat_id, disk)
 
     def summary(self):
@@ -1223,7 +1232,10 @@ class Run:
         with self.lock:
             msgs, self.inbox = self.inbox, []
         for item in msgs:
-            if isinstance(item, dict):
+            if isinstance(item, dict) and "chat" in item:  # from another main chat (message_chat)
+                sender = item["chat"]
+                self.add({"role": "user", "auto": True, "fromChat": sender, "content": FROM_CHAT % (sender["title"], sender["id"]) + item["text"]})
+            elif isinstance(item, dict):
                 self.d["steered"] += 1
                 self.add({"role": "user", "content": item["user"], "sentWhileRunning": True})
             else:
@@ -1232,7 +1244,7 @@ class Run:
     def user_waiting(self):
         """The user sent a message this reply hasn't read yet."""
         with self.lock:
-            return any(isinstance(m, dict) for m in self.inbox)
+            return any(isinstance(m, dict) and "user" in m for m in self.inbox)
 
     def _message_text(self, args):
         text = str(args.get("message") or "").strip()
@@ -1294,6 +1306,101 @@ class Run:
         srv.update_permissions(child_id, {"capabilities": {"mode": mode}})
         srv.refresh_running(child_id)  # its next tool call follows the new mode
         return '"%s" is now in %s mode.' % (title, {"manual": "Manual approve", "auto": "Auto edits", "bypass": "Bypass permissions"}[mode])
+
+    def update_tasks(self, idx, args):
+        """The model's task list for this work, shown in the window's Tasks pane (the whole list each time)."""
+        items = args.get("tasks")
+        if isinstance(items, str):
+            try:
+                items = json.loads(items)
+            except ValueError:
+                items = None
+        if not isinstance(items, list) or len(items) > MAX_TASKS:
+            raise self.srv.ToolError("tasks must be a list of at most %d items." % MAX_TASKS)
+        tasks = []
+        for t in items:
+            t = {"title": t} if isinstance(t, str) else t if isinstance(t, dict) else {}
+            title = " ".join(str(t.get("title") or "").split())[:120]
+            status = t.get("status") if t.get("status") in ("pending", "in_progress", "done") else "pending"
+            if title:
+                tasks.append({"title": title, "status": status})
+        record = {"items": tasks, "updated": now_ms()}
+        with self.lock:
+            self.chat["tasks"] = record
+            self.publish({"type": "tasks", "tasks": copy.deepcopy(record)})
+        done = sum(1 for t in tasks if t["status"] == "done")
+        self.update(idx, display="%d of %d done" % (done, len(tasks)))
+        return "Task list updated: %d of %d done." % (done, len(tasks))
+
+    def _other_chats(self):
+        return [c for c in self.srv.list_chats() if not c.get("parentId") and c["id"] != self.chat_id]
+
+    def _check_chat_messages(self):
+        srv = self.srv
+        if not srv.chat_messages_on():
+            raise srv.ToolError("Messages between chats are off (Settings > Session defaults).")
+        if self.chat.get("parentId"):
+            raise srv.ToolError("Subtasks can only message the chat that started them.")
+
+    def list_other_chats(self, idx):
+        """The other main chats this chat can message (their titles and ids only)."""
+        self._check_chat_messages()
+        chats = self._other_chats()[:30]
+        self.update(idx, display="%d chats" % len(chats))
+        if not chats:
+            return "There are no other chats."
+        running = self.engine.statuses()
+        return "Other chats (newest first):\n" + "\n".join(
+            '- "%s" (id %s)%s' % (c.get("title", ""), c["id"], " · replying now" if c["id"] in running else "") for c in chats)
+
+    def message_chat(self, idx, args):
+        """Send a message to another main chat. A replying chat reads it before its next step; an idle one at its
+        next reply, or now with start_reply (not from a reply that a message started, so chats can't ping-pong)."""
+        srv = self.srv
+        self._check_chat_messages()
+        ref = str(args.get("chat") or "").strip()
+        others = self._other_chats()
+        match = [c for c in others if c["id"] == ref] or [c for c in others if c.get("title", "").strip().lower() == ref.lower()]
+        if not ref or not match:
+            raise srv.ToolError("No other chat is called %s. Use list_chats to see them." % (ref or "that"))
+        if len(match) > 1:
+            raise srv.ToolError('Several chats are called "%s"; use its id: %s.' % (ref, ", ".join(c["id"] for c in match)))
+        target, title = match[0]["id"], match[0].get("title", "")
+        text = self._message_text(args)
+        self.update(idx, display="%s: %s" % (title, text[:160]))
+        me = {"id": self.chat_id, "title": self.chat.get("title", "")}
+        if self.chat.get("untrusted"):  # what this chat read can travel with its message
+            srv.mark_untrusted(target, "chat: %s" % me["title"][:120], list(self.chat.get("webUrls") or []))
+        self.sent += 1
+        run = self.engine.active(target)
+        if run is not None:
+            with run.lock:
+                queued = not run.inbox_closed
+                if queued:
+                    run.inbox.append({"chat": me, "text": text})
+            if queued:
+                with run.news:
+                    run.news.notify_all()
+                return 'Sent to "%s". It is replying now and reads your message before its next step.' % title
+            end = time.time() + 10  # it is just finishing: wait, then deliver as below
+            while run.alive and time.time() < end:
+                run.thread.join(0.2)
+        start = args.get("start_reply") in (True, "true", "True", 1)
+        if start and not self.from_chat:
+            try:
+                self.engine.start(target, {"text": text, "fromChat": me, "think": self.think})
+            except RunError as e:
+                raise srv.ToolError(str(e))
+            return 'Sent to "%s", which starts a reply to it now. Its answer stays in that chat; it can message you back.' % title
+        with srv.chat_lock(target):
+            if self.engine.active(target) is not None:
+                raise srv.ToolError('"%s" just started a reply. Send the message again.' % title)
+            chat = srv.load_chat(target)
+            chat.setdefault("messages", []).append({"role": "user", "auto": True, "fromChat": me, "content": FROM_CHAT % (me["title"], me["id"]) + text})
+            chat["updated"] = now_ms()
+            srv.save_chat(target, chat)
+        why = " (a reply that a message started can't start another)" if start else ""
+        return 'Delivered to "%s"; it reads it at its next reply%s.' % (title, why)
 
     def read_subtask(self, idx, args):
         """The parent reads the latest part of one of its subtasks' chats (its live copy while it runs)."""
@@ -1452,6 +1559,9 @@ class Run:
         title = chat.get("title", "Subtask")
         if child is not None and child.outcome == "stopped":
             text, failed = 'Subtask "%s" was stopped before it finished.' % title, True
+        elif answer.get("stepLimit"):
+            text, failed = ('Subtask "%s" (id %s) paused at the step limit for one reply, before finishing. To let it carry on '
+                            'where it stopped, send it message_subtask (for example "Continue").' % (title, child_id)), False
         elif answer.get("error") and not answer.get("content"):
             text, failed = 'Subtask "%s" failed: %s' % (title, answer["error"]), True
         else:
@@ -1531,6 +1641,12 @@ class Run:
                 out = self.rename_subtask(idx, args)
             elif name == "read_subtask":
                 out = self.read_subtask(idx, args)
+            elif name == "update_tasks":
+                out = self.update_tasks(idx, args)
+            elif name == "list_chats":
+                out = self.list_other_chats(idx)
+            elif name == "message_chat":
+                out = self.message_chat(idx, args)
             elif name == "delete_subtask":
                 out = self.delete_subtask(idx, args)
             elif name == "wait_subtasks":

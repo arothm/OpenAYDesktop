@@ -42,7 +42,7 @@ import skills
 import web
 
 APP_NAME = "Open AY Desktop"
-APP_VERSION = "1.17.1"
+APP_VERSION = "1.18.0"
 APP_SLUG = "open-ay-desktop"
 REPOSITORY = "arothm/OpenAYDesktop"
 RELEASES_URL = "https://github.com/%s/releases/latest" % REPOSITORY
@@ -64,7 +64,9 @@ DEFAULT_CONFIG = {"apiKey": "", "defaultModel": "", "think": "default",
                   "autoUpdate": True, "quickEntry": True,
                   "keepInTray": False, "startAtLogin": False,  # Electron: keep running in the tray / start with Windows
                   "sessionDefaults": {},
-                  "diagnostics": True}  # record anonymous diagnostics on this PC (Settings > Diagnostics; never sent anywhere)  # what new chats start with: {"capabilities": {...}, "skills": [...]}; see session_defaults
+                  "diagnostics": True,
+                  "chatMessages": False,  # main chats may message each other (list_chats, message_chat)
+                  "notifications": True}  # Electron: a desktop notification when a reply finishes or needs approval  # record anonymous diagnostics on this PC (Settings > Diagnostics; never sent anywhere)  # what new chats start with: {"capabilities": {...}, "skills": [...]}; see session_defaults
 LIMIT_RANGES = {"dailyTokenLimit": (0, 10_000_000_000), "chatTokenLimit": (0, 10_000_000_000), "maxConcurrentRuns": (1, 20), "maxSteps": (0, 10_000)}
 VENDOR_FILES = {
     "marked.min.js": {"url": "https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js", "type": "application/javascript; charset=utf-8"},
@@ -183,7 +185,7 @@ def save_chat(chat_id, chat):
 
 
 # Changed only through validated endpoints or by the server itself (untrusted/webUrls are set by runs).
-SERVER_OWNED = ("folders", "capabilities", "title", "skills", "untrusted", "webUrls", "projectId", "compaction")
+SERVER_OWNED = ("folders", "capabilities", "title", "skills", "untrusted", "webUrls", "projectId", "compaction", "tasks")
 
 
 def save_browser_chat(chat_id, incoming):
@@ -287,6 +289,10 @@ def diag(_event, **fields):
         if load_config().get("diagnostics", True) is False: return
         diagnostics.record(data_root(), _event, fields)
     except Exception: pass  # noqa: BLE001
+
+
+def chat_messages_on():
+    return load_config().get("chatMessages") is True
 
 
 def app_info():
@@ -644,7 +650,8 @@ REVIEWED_TOOLS = ("write_file", "edit_file")
 
 
 READ_ONLY_TOOLS = {"list_directory", "read_file", "search_files", "web_search", "web_fetch", "git_status", "git_diff", "git_log",
-                   "git_show", "git_branches", "gh_pr_list", "read_memory", "read_skill_file", "read_subtask"}
+                   "git_show", "git_branches", "gh_pr_list", "read_memory", "read_skill_file", "read_subtask",
+                   "update_tasks", "list_chats"}
 
 
 def tool_specs(cfg, plan=False):
@@ -749,6 +756,15 @@ def tool_specs(cfg, plan=False):
     if skills.has_folders(skills_root(), cfg.get("skills")):
         specs.append(fn("read_skill_file", "Read a file from an enabled skill folder, by its path inside the skill. Path . lists the files.",
                         {"skill": {"type": "string", "description": "The skill's ID"}, "path": s, "start_line": i}, ["skill", "path"]))
+    specs.append(fn("update_tasks", "Keep a short task list for multi-step work; the user sees it. Send the whole list each time, "
+                    "marking each task pending, in_progress or done as you go.",
+                    {"tasks": {"type": "array", "items": {"type": "object", "properties": {"title": s, "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}}}}},
+                    ["tasks"]))
+    if not cfg.get("parentId") and chat_messages_on():
+        specs.append(fn("list_chats", "List the user's other chats (titles and ids) you can message.", {}, []))
+        specs.append(fn("message_chat", "Send a message to another of the user's chats (title or id). A replying chat reads it before its next "
+                        "step, an idle one at its next reply; start_reply=true starts its reply now.",
+                        {"chat": s, "message": s, "start_reply": b}, ["chat", "message"]))
     if pol["modelControl"] != "fixed":
         specs.append(fn("set_session_model", "Switch this chat to another Ollama Cloud model, only when the user asks." +
                         (" The user approves it." if pol["modelControl"] == "ask" else ""),
@@ -1435,7 +1451,7 @@ class Handler(BaseHTTPRequestHandler):
                 if "contextBudget" in body:
                     if body["contextBudget"] not in context_budget.BUDGETS: return self._json({"error": "Unknown context budget."}, 400)
                     cfg["contextBudget"] = body["contextBudget"]
-                for k in ("autoUpdate", "quickEntry", "keepInTray", "startAtLogin", "diagnostics"):
+                for k in ("autoUpdate", "quickEntry", "keepInTray", "startAtLogin", "diagnostics", "chatMessages", "notifications"):
                     if k in body:
                         if not isinstance(body[k], bool): return self._json({"error": "%s must be true or false." % k}, 400)
                         cfg[k] = body[k]

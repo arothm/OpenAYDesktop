@@ -143,9 +143,28 @@ function updateChatMeta(chat) {
 }
 const busy = () => ["running", "waiting", "paused", "wrapping"].includes(state.runStatus);
 const RUN_WORDS = { running: "running…", waiting: "waiting for you", paused: "paused: low balance", wrapping: "wrapping up…" };
+// A desktop notification when you're elsewhere (another chat, another app, or the window is in the tray)
+function notifyAway(chat, what) {
+  if (!window.openay?.notify || state.config?.notifications === false) return;
+  if (document.hasFocus() && !document.hidden && state.chat?.id === chat.id) return;  // you're looking at it
+  const parent = chat.parentId ? state.chats.find((c) => c.id === chat.parentId) : null;
+  window.openay.notify({ title: what === "waiting" ? "Waiting for your approval" : "Reply finished",
+                         body: (chat.title || "Chat") + (parent ? ` · subtask of ${parent.title}` : ""), chatId: chat.id }).catch(() => {});
+}
+window.openay?.onOpenChat?.((id) => { if (state.chats.some((c) => c.id === id)) openChat(id); });
 async function pollRuns() {
   try {
-    const r = await api("/api/runs"); const before = JSON.stringify(state.runs); state.runs = r.runs || {};
+    const r = await api("/api/runs"); const prev = state.runs; const before = JSON.stringify(prev); state.runs = r.runs || {};
+    for (const [id, st] of Object.entries(prev)) {  // the open chat is handled by setRunStatus
+      if (id === state.chat?.id) continue;
+      const c = state.chats.find((x) => x.id === id); if (!c) continue;
+      if (!(id in state.runs)) { if (!c.parentId) notifyAway(c, "finished"); }
+    }
+    for (const [id, st] of Object.entries(state.runs)) {
+      if (id === state.chat?.id || st !== "waiting" || prev[id] === "waiting") continue;
+      const c = state.chats.find((x) => x.id === id); if (c) notifyAway(c, "waiting");
+    }
+    if (typeof updateTasksBadge === "function") updateTasksBadge();
     const unknown = Object.keys(state.runs).some((id) => !state.chats.some((c) => c.id === id));  // e.g. a subtask just started
     if (unknown) await loadChats();
     if (JSON.stringify(state.runs) !== before) { renderChatList(); updateSubtaskRows(); if (Object.keys(state.runs).length === 0) loadChats(); }
@@ -154,7 +173,7 @@ async function pollRuns() {
 
 // Live events for the open chat (see runs.py for the event types)
 function subscribe(id) {
-  state.queued = 0;
+  state.queued = 0; if (typeof renderTasksPane === "function") setTimeout(renderTasksPane, 50);  // the Tasks panel follows the open chat
   if (state.es) { state.es.close(); state.es = null; }
   if (!id) return;
   const es = new EventSource(`/api/chats/${encodeURIComponent(id)}/events`); state.es = es;
@@ -197,6 +216,7 @@ function applyEvent(id, ev) {
     case "approval_done": closeApproval(ev.id); break;
     case "untrusted": chat.untrusted = ev.untrusted; updateUntrustedBadge(); break;
     case "queued": state.queued = ev.count || 0; updateWorking(); break;
+    case "tasks": chat.tasks = ev.tasks; if (typeof renderTasksPane === "function") renderTasksPane(); updateWorking(); break;
     case "session":  // renamed, or settings changed, while a reply runs
       for (const [k, v] of Object.entries(ev.chat || {})) { if (v === null) delete chat[k]; else chat[k] = v; }
       setTitle(titleFor(chat)); updateSubtitle(); updateFolderBtn(); updateUntrustedBadge(); loadChats(); break;
@@ -206,8 +226,13 @@ function applyEvent(id, ev) {
   }
 }
 function setRunStatus(status) {
-  const was = busy();
+  const was = busy(); const before = state.runStatus; const sameChat = state.statusChat === (state.chat?.id || null);
+  state.statusChat = state.chat?.id || null;
   state.runStatus = status || "idle"; updateSendBtn();
+  if (sameChat && state.chat) {
+    if (was && !busy()) notifyAway(state.chat, "finished");
+    else if (state.runStatus === "waiting" && before !== "waiting") notifyAway(state.chat, "waiting");
+  }
   if (busy() && !was && !state.runStarted) state.runStarted = Date.now();
   if (!busy()) { state.runStarted = 0; state.compacting = false; state.follow = false; }
   if (state.chat) { if (busy()) state.runs[state.chat.id] = state.runStatus; else delete state.runs[state.chat.id]; renderChatList(); }
@@ -251,8 +276,10 @@ function updateWorking() {
   const show = busy() && state.runStatus !== "paused" && Boolean(state.chat || state.runStarted);
   const w = $("#working"); w.hidden = !show;
   if (!show) { clearInterval(workingTimer); workingTimer = 0; if (!busy()) state.queued = 0; return; }
-  const q = state.queued || 0;
-  const text = workingText() + (q ? ` · ${q} message${q === 1 ? "" : "s"} waiting` : ""); if ($("#workingText").textContent !== text) $("#workingText").textContent = text;
+  const q = state.queued || 0; const items = state.chat?.tasks?.items || [];
+  const doing = items.findIndex((t) => t.status === "in_progress");
+  const task = doing >= 0 && items.length > 1 ? ` · task ${doing + 1} of ${items.length}` : "";
+  const text = workingText() + task + (q ? ` · ${q} message${q === 1 ? "" : "s"} waiting` : ""); if ($("#workingText").textContent !== text) $("#workingText").textContent = text;
   w.classList.toggle("waiting", /^Waiting for (your|you)/.test(text));
   $("#workingTime").textContent = fmtElapsed(Date.now() - (state.runStarted || Date.now()));
   if (!workingTimer) workingTimer = setInterval(updateWorking, 1000);
@@ -370,6 +397,7 @@ function msgHTML(m, idx, isLast) {
   if (m.role === "system") return ""; if (m.role === "tool") return toolHTML(m, idx);
   const enter = enterCls(idx);
   if (m.role === "user" && m.fromParent) return `<div class="msg user auto from-parent${enter}" data-idx="${idx}"><div class="bubble"><span class="from">${ic("subtask", "sm")}From the parent chat</span>${esc(String(m.content).replace(/^\[Message from the parent chat\]\n?/, ""))}</div></div>`;
+  if (m.role === "user" && m.fromChat) return `<div class="msg user auto from-parent${enter}" data-idx="${idx}"><div class="bubble"><span class="from">${ic("subtask", "sm")}From the chat “${esc(m.fromChat.title || "")}”</span>${esc(String(m.content).replace(/^\[Message from the chat [^\n]*\]\n?/, ""))}</div></div>`;
   if (m.role === "user" && m.auto) return `<div class="msg user auto${enter}" data-idx="${idx}"><div class="bubble">${esc(m.content)}</div></div>`;
   if (m.role === "user") {
     const imgs = (m.images || []).map((b) => `<img src="data:image/*;base64,${b}" alt="">`).join("");
@@ -661,7 +689,7 @@ async function addFiles(files) {
 
 // Settings and updates
 const SET_TITLES = { secConn: "Connection", secDefaults: "Session defaults", secLimits: "Usage & limits", secMemory: "Memory", secCmds: "Commands", secSkills: "Skills", secProjects: "Projects",
-  secSchedules: "Scheduled tasks", secActivity: "Activity", secDiag: "Diagnostics", secTrash: "Trash", secUpdates: "App & updates" };
+  secSchedules: "Scheduled tasks", secActivity: "Activity", secDiag: "Diagnostics", secKeys: "Shortcuts", secTrash: "Trash", secUpdates: "App & updates" };
 const CONFIG_TABS = new Set(["secConn", "secDefaults", "secLimits", "secMemory", "secCmds", "secUpdates"]);  // saved with "Save changes"
 function openSettings(tab, opts) {
   const c = state.config; state.clearKey = false; state.updateUrl = ""; $("#apiKey").value = "";
@@ -676,6 +704,8 @@ function openSettings(tab, opts) {
   $("#autoUpdate").checked = c.autoUpdate !== false; $("#quickEntry").checked = c.quickEntry !== false;
   $("#quickEntry").closest(".perm").hidden = !window.openay?.isElectron;
   $("#keepInTray").checked = c.keepInTray === true; $("#startAtLogin").checked = c.startAtLogin === true;
+  $("#chatMessages").checked = c.chatMessages === true; $("#notifyOn").checked = c.notifications !== false;
+  $("#notifyOn").closest(".perm").hidden = !window.openay?.notify;
   for (const id of ["#keepInTray", "#startAtLogin"]) $(id).closest(".perm").hidden = !window.openay?.setBackground;
   $("#globalMemory").value = ""; state.memoryLoaded = null;
   api("/api/memory?scope=global").then((r) => { $("#globalMemory").value = r.text; state.memoryLoaded = r.text; }).catch(() => {});
@@ -749,7 +779,8 @@ async function saveSettings() {
                  chatTokenLimit: Number($("#chatLimit").value || 0), maxConcurrentRuns: Number($("#maxRuns").value || 4), maxSteps: Number($("#maxSteps").value || 0), minBalanceUsd: Number($("#minBalance").value || 0),
                  allowedCommands: $("#allowedCommands").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
                  contextBudget: budget, autoUpdate: $("#autoUpdate").checked, quickEntry: $("#quickEntry").checked,
-                 keepInTray: $("#keepInTray").checked, startAtLogin: $("#startAtLogin").checked };
+                 keepInTray: $("#keepInTray").checked, startAtLogin: $("#startAtLogin").checked,
+                 chatMessages: $("#chatMessages").checked, notifications: $("#notifyOn").checked };
   if (state.defaultsLoaded) body.sessionDefaults = readDefaults();
   const key = $("#apiKey").value.trim(); if (key) body.apiKey = key;
   if (state.clearKey && !key) body.clearApiKey = true;
@@ -1221,6 +1252,7 @@ $("#modalBack").addEventListener("click", (e) => { if (e.target.id === "modalBac
 addEventListener("keydown", (e) => {
   if (e.ctrlKey && e.key.toLowerCase() === "n") { e.preventDefault(); newChat(); }
   else if (e.ctrlKey && e.key.toLowerCase() === "b") { e.preventDefault(); $("#sidebar").classList.toggle("hidden"); }
+  else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "t") { e.preventDefault(); toggleTasks(); }
   else if (e.key === "Escape") {
     if (e.defaultPrevented) return;  // a text box (rename, filters) already handled it
     if (document.getElementById("chatMenu") || document.querySelector(".menu.open, #modelMenu.open") || $("#folderPop").classList.contains("open")) {

@@ -774,3 +774,26 @@ details.help summary { cursor: pointer; margin: 4px 0; }
 /* 1.17.1 skills from GitHub */
 .gh-import { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; padding: 0 20px 12px; }
 .gh-import .help { grid-column: 1 / -1; margin: 0; }
+
+/* 1.18 Tasks panel, shortcuts */
+#tasksBtn .count { margin-left: 4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: #fff; font-size: 10.5px; line-height: 16px; text-align: center; }
+.tasks-body { padding: 4px 14px 16px; overflow-y: auto; height: 100%; }
+.tasks-body .group-label { margin: 14px 0 6px; }
+.task-list { display: grid; gap: 4px; }
+.task { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; padding: 4px 2px; }
+.task .ico { margin-top: 2px; flex: none; color: var(--muted); }
+.task.done span { color: var(--muted); text-decoration: line-through; }
+.task.done .ico { color: var(--green, #3fb950); }
+.task.in_progress { font-weight: 600; }
+.task.in_progress .ico { color: var(--accent); }
+.task-run { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); margin-bottom: 6px; }
+.task-run .tr-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.task-run .tr-text b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-run .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.task-run .dot.run { background: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
+.task-run.waiting .dot { background: var(--amber); animation: none; }
+.keys-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.keys-table td { padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.keys-table tr:last-child td { border-bottom: 0; }
+.keys-table td.keys { width: 200px; white-space: nowrap; }
+.keys-table kbd { display: inline-block; min-width: 22px; padding: 2px 7px; margin-right: 4px; border-radius: 6px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line2); font: 500 12px var(--font-mono, monospace); text-align: center; color: var(--text); }

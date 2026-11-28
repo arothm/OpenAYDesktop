@@ -3,7 +3,7 @@
 A lightweight desktop chat app for **Ollama Cloud**. It runs as an **Electron** desktop app, with a local Python 3 server (standard library only) doing the work. It can also still open in an Edge or Chrome app window without Electron. There is no frontend framework or build step for the interface itself.
 
 - **Application:** Open AY Desktop
-- **Version:** 1.17.1
+- **Version:** 1.18.0
 - **Repository:** https://github.com/arothm/OpenAYDesktop
 - **Ollama connection:** direct to https://ollama.com, using an Ollama API key
 
@@ -195,6 +195,7 @@ The model can hand self-contained pieces of work to helper chats with `start_sub
   - `message_parent`: a subtask sends a progress note, or asks a question with `wait_for_reply` and pauses until the parent answers (up to 30 minutes). A parent that is waiting for its subtasks stops waiting as soon as one asks, so its model can answer.
   - `message_subtask`: the parent answers a question, or sends a follow-up that the subtask reads before its next step. A subtask that has already finished continues with the message as a new reply, so the parent can ask for more without starting over.
   - `wait_subtasks`: the parent waits for results and messages.
+- **At the step limit.** A subtask that pauses at the step limit tells its parent so, and the parent continues it with `message_subtask`.
 - **Managing them.** The parent's model can also:
   - `read_subtask`: read the latest messages of a subtask's chat (20 by default, up to 60, long tool output shortened), while it runs or after;
   - `rename_subtask`: rename a subtask, without asking;
@@ -231,6 +232,13 @@ If the balance can't be read, for example because Ollama changes its API, replie
 **Export report** saves it all as a JSON file you can review or share. **Clear** deletes it, and **Record diagnostics** turns recording off.
 
 What's recorded is numbers, true/false and short names from fixed sets (tool and model names, modes, outcomes, error types). Never stored: message text, file names or paths, folder names, web addresses, search queries, command text, chat names or IDs, or keys; `diagnostics.py` drops any other text, whatever is passed to it. Nothing is sent anywhere.
+
+## Messages between chats
+Off by default; turn on **Main chats can message each other** in Settings > Session defaults. A main chat then gets two tools:
+- `list_chats`: the names and ids of your other main chats;
+- `message_chat`: send one a message. A chat that's replying reads it before its next step; an idle one keeps it for its next reply, or starts a reply now with `start_reply`.
+
+A chat can only message: it can't read, rename or delete other chats. A reply that a message started can't start a reply in another chat, so two chats can't keep each other going. Messages show as "From the chat …", and a chat that has read web content passes that mark on with its message. Subtasks only talk to the chat that started them.
 
 ## Replies run on the server
 Each reply runs on the app's local server (`runs.py`): the model answers, calls tools, gets their results, and continues, up to the step limit (Settings > Usage & limits, 100 by default). The window shows it live through an event stream. As a result:
@@ -283,9 +291,12 @@ The installed app checks GitHub Releases at start and every 6 hours (Settings > 
 
 ## The window
 - **Sidebar:** New chat, search, the project switcher, your sessions (subtasks under their parent), and at the bottom the Ollama balance and Settings.
-- **Top:** the chat's name, with a menu (rename, session settings, terminal and preview, delete), and **Export** on the right.
+- **Top:** the chat's name, with a menu (rename, session settings, terminal and preview, delete), and on the right **Tasks** (with a count of replies running elsewhere) and **Export**.
+- **Side panel** (hidden until you open it): **Tasks** (Ctrl+T) shows the model's task list for this chat, this chat's subtasks, and replies running in other chats, with their steps, time and model and an **Open** button; **Terminal** and **Preview** (Ctrl+J) as before.
 - **Message box:** attach (paperclip), mode (**Act** or **Plan**), dictation (microphone) and send. Above it, the working line while a reply runs; under it, folders, the permission mode, the context gauge, **Compact**, tokens and the model.
-- **Settings** has one page per tab: Connection, Session defaults, Usage & limits, Memory, Commands, Skills, Projects, Scheduled tasks, Activity, Diagnostics, Trash, and App & updates.
+- **Settings** has one page per tab: Connection, Session defaults, Usage & limits, Memory, Commands, Skills, Projects, Scheduled tasks, Activity, Diagnostics, Trash, Shortcuts (every keyboard shortcut), and App & updates.
+- **Desktop notifications** (App & updates, on by default): when a reply finishes or needs your approval while you're in another chat or app, or the window is in the tray. Click one to open the chat. Subtasks notify only when they need you.
+- **Task list:** for work with several steps, the model keeps a short task list with `update_tasks`; it shows in the Tasks panel, and the working line says which task it's on.
 
 ## Features
 Streaming replies, Markdown and code highlighting, collapsible thinking/reasoning panels, image and document attachments, stop, regenerate, edit-and-resend, full-text search, projects, memory, plan mode, undo, scheduled tasks, a terminal and preview panel, export, and server-approved folder tools.

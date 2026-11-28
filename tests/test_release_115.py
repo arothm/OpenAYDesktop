@@ -14,7 +14,7 @@ import tempfile
 import time
 import unittest
 import urllib.error
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -192,7 +192,8 @@ class ScheduleWaitTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_a_due_task_waits_for_a_free_slot_and_then_starts(self):
-        task = scheduler.save_task(self.data, {"name": "Nightly", "prompt": "check", "kind": "daily", "time": "00:00", "model": "m"}, ["m"], set())
+        due_at = (datetime.now() - timedelta(minutes=2)).strftime("%H:%M")  # just due, whatever the time of day
+        task = scheduler.save_task(self.data, {"name": "Nightly", "prompt": "check", "kind": "daily", "time": due_at, "model": "m"}, ["m"], set())
         calls = []
         def start(t):
             calls.append(t["id"])
