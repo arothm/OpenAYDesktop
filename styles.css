@@ -852,3 +852,17 @@ body.resizing iframe, body.resizing webview { pointer-events: none; }
 .browser-bar .settings-select.slim { width: 150px; height: 32px; font-size: 12px; }
 .term-tab .dot.run { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: pulse 1.4s ease-out infinite; }
 #tabBrowser.live::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 5px; border-radius: 50%; background: var(--accent); vertical-align: middle; animation: pulse 1.4s ease-out infinite; }
+
+/* 1.21.1 screenshots in the chat */
+.msg.shots { display: flex; flex-wrap: wrap; gap: 10px; margin: 2px 0 6px; }
+.shot { margin: 0; max-width: min(560px, 100%); }
+.shot-open { display: block; padding: 0; border: 0; background: none; cursor: zoom-in; border-radius: 10px; overflow: hidden; box-shadow: 0 0 0 1px var(--line2); }
+.shot-open img { display: block; max-width: 100%; max-height: 340px; object-fit: contain; background: var(--code); }
+.shot-open:hover { box-shadow: 0 0 0 1.5px var(--accent); }
+.shot figcaption { display: flex; gap: 6px; align-items: center; margin-top: 5px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.pic-view { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.82); display: flex; flex-direction: column; animation: fade .15s ease both; outline: none; }
+.pic-bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; color: #e6e8ec; font-size: 13px; }
+.pic-bar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pic-bar .icon-btn { color: #e6e8ec; }
+.pic-scroll { flex: 1; min-height: 0; overflow: auto; display: flex; justify-content: center; align-items: flex-start; padding: 0 16px 16px; }
+.pic-scroll img { max-width: 100%; height: auto; border-radius: 6px; box-shadow: 0 8px 30px rgba(0,0,0,.5); }

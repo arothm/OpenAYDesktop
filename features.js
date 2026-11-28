@@ -629,3 +629,19 @@ function connectorChecks(box, on) {
     || '<span class="help">No connectors yet. Add them in Settings &gt; Connectors.</span>';
 }
 const checkedConnectors = (box) => [...document.querySelectorAll(`${box} [data-connector]`)].filter((x) => x.checked).map((x) => x.dataset.connector);
+
+// ---------------------------------------------------------------- pictures full size (screenshots in the chat)
+function openPicture(src, caption) {
+  closePicture();
+  const box = document.createElement("div"); box.id = "picView"; box.className = "pic-view"; box.tabIndex = -1;
+  box.innerHTML = `<div class="pic-bar"><span>${esc(caption || "")}</span><button type="button" class="icon-btn" data-pic-close aria-label="Close">${ic("x")}</button></div><div class="pic-scroll"><img alt="" src="${src}"></div>`;
+  box.addEventListener("click", (e) => { if (e.target === box || e.target.closest("[data-pic-close]")) closePicture(); });
+  document.body.append(box); box.focus();
+}
+function closePicture() { document.getElementById("picView")?.remove(); }
+addEventListener("keydown", (e) => { if (e.key === "Escape" && document.getElementById("picView")) { e.preventDefault(); e.stopImmediatePropagation(); closePicture(); } }, true);
+$("#messages").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-shot]"); if (!b) return;
+  const [i, j] = b.dataset.shot.split(":").map(Number); const m = state.chat?.messages?.[i]; if (!m?.images?.[j]) return;
+  openPicture("data:image/jpeg;base64," + m.images[j], (m.captions || [])[j]);
+});

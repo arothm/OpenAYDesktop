@@ -357,7 +357,7 @@ class Run:
         self.outcome = None
         self.d = {"prompt": 0, "output": 0, "cached": 0, "toolCalls": 0, "retries": 0, "steered": 0}  # for diagnostics
         self.current_tool = None   # the tool being run, so an approval knows what it was for (diagnostics)
-        self.pending_images = []   # browser screenshots, added for the model after this step's tool results
+        self.pending_images = []   # (picture, caption): screenshots and connector images, added after this step's tool results
         self.first_token = None    # when this step's first text, thinking or tool call arrived
         self.pause = None          # {"balance", "minimumUsd"} while waiting for the balance
         self.wrapping_up = False
@@ -643,9 +643,10 @@ class Run:
                         self.run_tool_call(call)
                 if started:
                     self.finish_subtasks(started)
-                if self.pending_images:
+                if self.pending_images:  # the model sees them, and the chat shows them with their captions
                     shots, self.pending_images = self.pending_images, []
-                    self.add({"role": "user", "auto": True, "content": "[Screenshot of the browser pane, as requested]", "images": shots})
+                    self.add({"role": "user", "auto": True, "shots": True, "content": "[%s]" % "; ".join(c for _, c in shots),
+                              "images": [b for b, _ in shots], "captions": [c for _, c in shots]})
                 if skipped:
                     self.add({"role": "user", "auto": True, "content": "[Only the first %d of the %d tool calls in your last step ran; %d were "
                               "skipped. Ask for the ones you still need in your next step, a few at a time.]"
@@ -1433,8 +1434,9 @@ class Run:
                 self.publish({"type": "untrusted", "untrusted": flag})
         self.update(idx, display=str(result.get("url") or current or op)[:200])
         if op == "screenshot":
-            self.pending_images.append(result.get("image", ""))
             vp = result.get("viewport") or {}
+            self.pending_images.append((result.get("image", ""), "Screenshot of %s, %sx%s (%s)" % (
+                result.get("url") or "the page", result.get("width", "?"), result.get("height", "?"), vp.get("name", "browser"))))
             return "Took a %sx%s screenshot of %s (%s view); it follows as an image." % (
                 result.get("width", "?"), result.get("height", "?"), result.get("url") or "the page", vp.get("name", "browser"))
         if op == "tabs":
@@ -1478,7 +1480,7 @@ class Run:
                 self.chat["untrusted"] = flag
                 self.publish({"type": "untrusted", "untrusted": flag})
         if images and "vision" in (srv.model_info(self.chat["model"]).get("capabilities") or []):
-            self.pending_images.extend(images[:4])
+            self.pending_images.extend((img, "Picture from %s (%s)" % (c["name"], tool)) for img in images[:4])
             text += "\n[%d image(s) follow]" % min(len(images), 4)
         if failed:
             raise srv.ToolError(text or "The connector reported an error.")

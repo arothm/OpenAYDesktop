@@ -45,7 +45,8 @@ class BrowserToolTests(RunTestCase):
         sent = {c["op"]: c["args"] for c in self.host.seen}
         self.assertEqual({"url": "http://localhost:3000/docs", "new_tab": True}, sent["open"])
         self.assertEqual({"full_page": True}, sent["screenshot"]); self.assertEqual({"action": "switch", "tab": 1}, sent["tabs"])
-        self.assertTrue(any(m.get("images") == ["aGk="] for m in chat["messages"]))  # the screenshot reaches the model
+        shot = next(m for m in chat["messages"] if m.get("images") == ["aGk="])  # the screenshot reaches the model, and the chat shows it
+        self.assertTrue(shot["shots"]); self.assertIn("1920x4200", shot["captions"][0]); self.assertIn("localhost:3000", shot["captions"][0])
 
     def test_the_new_tools_are_offered_and_read_only_ones_work_in_plan_mode(self):
         names = {s["function"]["name"] for s in server.tool_specs(server.saved_tool_config(self.chat()))[0]}

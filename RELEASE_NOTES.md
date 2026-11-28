@@ -1,3 +1,15 @@
+# Open AY Desktop 1.21.1
+
+## Changed
+- **Screenshots show in the chat.** A screenshot the model takes (and a picture a connector returns) now appears as a picture, captioned with the page and its size, instead of the line "Screenshot of the browser pane, as requested". Click it to see it full size; Escape closes it. Screenshots already in your chats show too.
+
+## Verification
+- 276 automated tests.
+- A live check in the window: a 1920×1080 screenshot in a chat, opened full size and closed.
+- The packaged-app smoke test.
+
+---
+
 # Open AY Desktop 1.21.0
 
 ## A new browser: works in the tray, with tabs and page sizes

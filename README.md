@@ -3,7 +3,7 @@
 A lightweight desktop chat app for **Ollama Cloud**. It runs as an **Electron** desktop app, with a local Python 3 server (standard library only) doing the work. It can also still open in an Edge or Chrome app window without Electron. There is no frontend framework or build step for the interface itself.
 
 - **Application:** Open AY Desktop
-- **Version:** 1.21.0
+- **Version:** 1.21.1
 - **Repository:** https://github.com/arothm/OpenAYDesktop
 - **Ollama connection:** direct to https://ollama.com, using an Ollama API key
 
@@ -192,7 +192,7 @@ With **Browser pane tools** on (Settings > Session defaults, on by default), mai
 - `browser_open` (optionally in a new tab), `browser_read` (the page's text and numbered controls), `browser_click`, `browser_type`, `browser_console` (the page's console messages and errors);
 - `browser_tabs`: list the tabs, switch to one or close it;
 - `browser_viewport`: the page size, `desktop` (1920×1080), `laptop` (1366×768, the default), `tablet` (820×1180) or `mobile` (390×844, with a phone's screen and user agent), or any `WIDTHxHEIGHT`;
-- `browser_screenshot` for models that can see images, at the page's size, or the whole page height with `full_page` (up to 8,000 pixels). A 1080p screenshot shows the page as a 1920×1080 desktop screen would.
+- `browser_screenshot` for models that can see images, at the page's size, or the whole page height with `full_page` (up to 8,000 pixels). A 1080p screenshot shows the page as a 1920×1080 desktop screen would. Screenshots also show in the chat, captioned with the page and its size; click one to see it full size.
 
 Rules:
 - **Your app on this PC** (`localhost`, `127.0.0.1`) is always allowed, without asking.

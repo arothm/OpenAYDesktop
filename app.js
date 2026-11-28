@@ -398,6 +398,10 @@ function msgHTML(m, idx, isLast) {
   const enter = enterCls(idx);
   if (m.role === "user" && m.fromParent) return `<div class="msg user auto from-parent${enter}" data-idx="${idx}"><div class="bubble"><span class="from">${ic("subtask", "sm")}From the parent chat</span>${esc(String(m.content).replace(/^\[Message from the parent chat\]\n?/, ""))}</div></div>`;
   if (m.role === "user" && m.fromChat) return `<div class="msg user auto from-parent${enter}" data-idx="${idx}"><div class="bubble"><span class="from">${ic("subtask", "sm")}From the chat “${esc(m.fromChat.title || "")}”</span>${esc(String(m.content).replace(/^\[Message from the chat [^\n]*\]\n?/, ""))}</div></div>`;
+  if (m.role === "user" && (m.shots || m.auto) && m.images?.length && !m.fromParent && !m.fromChat) {  // screenshots and connector pictures the model asked for
+    const caps = m.captions || [];  // chats from 1.21.0 saved screenshots without captions
+    return `<div class="msg shots${enter}" data-idx="${idx}">${m.images.map((b, i) => `<figure class="shot"><button type="button" class="shot-open" data-shot="${idx}:${i}" title="Open full size"><img src="data:image/jpeg;base64,${b}" alt="${esc(caps[i] || "Screenshot")}"></button><figcaption>${ic("eye", "sm")}${esc(caps[i] || "Screenshot")}</figcaption></figure>`).join("")}</div>`;
+  }
   if (m.role === "user" && m.auto) return `<div class="msg user auto${enter}" data-idx="${idx}"><div class="bubble">${esc(m.content)}</div></div>`;
   if (m.role === "user") {
     const imgs = (m.images || []).map((b) => `<img src="data:image/*;base64,${b}" alt="">`).join("");
