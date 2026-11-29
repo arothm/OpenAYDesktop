@@ -56,7 +56,7 @@ class PolicyTests(unittest.TestCase):
     def test_defaults_are_manual(self):
         p = capabilities.policy({"folders": []})
         self.assertEqual({"mode": "manual", "editMode": "review", "fileManage": False, "deleteFiles": False, "modelControl": "ask",
-                          "webSearch": False, "subtasks": True, "git": "push", "commands": False, "instructions": True, "memory": True,
+                          "webSearch": False, "subtasks": True, "git": "push", "commands": False, "instructions": True, "memory": True, "saveMemory": True,
                           "untrusted": False, "askFileOps": True, "askEveryCommand": True, "askGit": True, "askMemory": False}, p)
 
     def test_modes(self):
@@ -69,7 +69,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_subtasks_have_fixed_limits(self):
         p = capabilities.policy({"parentId": "p", "capabilities": {"mode": "bypass"}, "folders": [{"path": tempfile.gettempdir(), "write": True}]})
-        self.assertEqual(("read", False, False, False, "fixed"), (p["git"], p["commands"], p["subtasks"], p["memory"], p["modelControl"]))
+        self.assertEqual(("push", True, False, True, False, "fixed"), (p["git"], p["commands"], p["subtasks"], p["memory"], p["saveMemory"], p["modelControl"]))
         self.assertEqual({"mode": "bypass", "webSearch": False}, capabilities.child_capabilities({"capabilities": {"mode": "bypass"}}))
 
     def test_invalid_saved_values_fall_back_to_safe_defaults(self):
@@ -142,7 +142,8 @@ class FileOperationTests(TempChatsMixin, unittest.TestCase):
         read_only = names(self.make_chat(write=False))
         self.assertIn("read_file", read_only); self.assertFalse({"create_folder", "delete_path", "run_command"} & read_only)
         child = names(self.make_chat(parentId="p"))
-        self.assertIn("create_folder", child); self.assertFalse({"set_session_model", "save_memory", "start_subtask", "run_command", "git_commit"} & child)
+        self.assertTrue({"create_folder", "run_command", "git_commit"} <= child)  # 1.22: a subtask can do what its mode allows
+        self.assertFalse({"set_session_model", "save_memory", "start_subtask", "ask_user"} & child)
         self.assertTrue({"set_session_model", "save_memory", "start_subtask"} <= names({"folders": [], "capabilities": {}}))
 
 

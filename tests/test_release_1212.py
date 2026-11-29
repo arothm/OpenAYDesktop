@@ -35,9 +35,10 @@ class PlaceholderTests(RunTestCase):
         steps = [m for m in chat["messages"] if m.get("role") == "tool"]
         self.assertTrue(all(m["isError"] for m in steps)); self.assertEqual("x = 1", f.read_text(encoding="utf-8"))
 
-    def test_copied_notes_are_left_out_of_requests_at_any_age(self):
-        h = [{"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "write_file", "arguments": {"path": "a", "content": NOTE}}}]}]
-        self.assertEqual({"path": "a"}, runs.lighten(json.loads(json.dumps(h)))[0]["tool_calls"][0]["function"]["arguments"])
+    def test_copied_notes_are_left_out_of_requests_at_any_age(self):  # 1.22: the whole call and its result (see test_release_122)
+        h = [{"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "write_file", "arguments": {"path": "a", "content": NOTE}}}]},
+             {"role": "tool", "tool_name": "write_file", "content": "Created a"},
+             {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "read_file", "arguments": {"path": "a"}}}]}]
         self.assertNotIn("sent earlier", json.dumps(runs.lighten(json.loads(json.dumps(h)))))
 
 

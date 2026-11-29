@@ -3,7 +3,7 @@
 A lightweight desktop chat app for **Ollama Cloud**. It runs as an **Electron** desktop app, with a local Python 3 server (standard library only) doing the work. It can also still open in an Edge or Chrome app window without Electron. There is no frontend framework or build step for the interface itself.
 
 - **Application:** Open AY Desktop
-- **Version:** 1.21.2
+- **Version:** 1.22.0
 - **Repository:** https://github.com/arothm/OpenAYDesktop
 - **Ollama connection:** direct to https://ollama.com, using an Ollama API key
 
@@ -54,7 +54,7 @@ The Settings dialog contains only:
 3. **Limits**:
    - **Tokens per day** and **Tokens per chat** count tokens sent and generated, as Ollama reports them; 0 turns a limit off. When a limit is reached, replies stop with a message until you raise the limit.
    - **Replies at the same time** (default 4) caps how many replies, subtasks included, can run at once.
-   - **Steps per reply** (default 100; 0 = no limit) is how many requests to the model one reply can make. A reply that reaches it pauses with a **Continue** button.
+   - **Steps per reply** (default 100; 0 = no limit) is how many requests to the model one reply can make, set separately for main chats and subtasks (subtasks use the main chats' limit until you set theirs). A reply that reaches it pauses with a **Continue** button; a subtask first writes a progress report for its parent.
 
    - **Allowed commands**: see *Running commands* below.
    - **Pause at balance ($)** (default 1, 0 = off): see *Balance guard* below.
@@ -106,7 +106,7 @@ Every chat has two settings, in **Session settings** (the menu on the chat's nam
 
 - **Web search:** the chat can search the web and open any page without asking. See *Web search* below.
 
-Every chat can use files (in folders with **Allow edits**), Git up to push, commands (in folders with **Allow edits**), subtasks, instruction files and memory; the mode decides what asks first. Deleted items always go to the app's trash in `data/trash/`, and edited files keep their earlier version there, so changes can be undone in every mode. A subtask always has read-only Git, no commands, no subtasks of its own and a fixed model.
+Every chat can use files (in folders with **Allow edits**), Git up to push, commands (in folders with **Allow edits**), subtasks, instruction files and memory; the mode decides what asks first. Deleted items always go to the app's trash in `data/trash/`, and edited files keep their earlier version there, so changes can be undone in every mode. A subtask can do what a main chat in its mode can (files, commands, Git up to push), except start subtasks of its own, change its model or save memory notes, and it can't change the `.openay` folder.
 
 **Settings > Session defaults** sets the mode, web search and skills every new chat starts with. Existing chats keep theirs. A project's mode takes precedence for chats in that project (web search always follows the defaults or the chat's own setting); a subtask starts with its parent chat's mode, and the parent's model can change it with `set_subtask_mode`, never above its own mode. **Use defaults** in Session settings fills in the defaults for one chat.
 
@@ -220,12 +220,14 @@ How commands run (`commands.py`):
 The model can hand self-contained pieces of work to helper chats with `start_subtask`:
 - **Parallel.** Subtasks requested in the same reply run at the same time. The chat waits for them, then gets each one's final answer and continues.
 - **Visible.** Each subtask is a normal chat, shown under its parent in the sidebar and marked "subtask of …". Its card in the parent chat has an **Open** button, and its approvals appear in its own chat, with an amber dot in the sidebar.
-- **Never more permission than its parent.** A subtask gets the parent's folders, skills, mode and web search, and always has read-only Git, no commands and a fixed model; it can't start subtasks of its own. The parent's model can change a subtask's mode with `set_subtask_mode` (for example to Manual approve), never above its own. If the parent has read web content, the subtask starts untrusted. If a subtask reads web content, the parent becomes untrusted when the result comes back.
+- **Never more permission than its parent.** A subtask gets the parent's folders, skills, mode and web search, and can do what a main chat in that mode can: files, commands (so it can build and test its work) and Git up to push. It can't start subtasks of its own, change its model (the parent picks it), save memory notes or change the `.openay` plan and progress files. The parent's model can change a subtask's mode with `set_subtask_mode` (for example to Manual approve), never above its own. If the parent has read web content, the subtask starts untrusted. If a subtask reads web content, the parent becomes untrusted when the result comes back.
 - **Talking to each other.** A parent and its subtasks can message each other while they work:
   - `message_parent`: a subtask sends a progress note, or asks a question with `wait_for_reply` and pauses until the parent answers (up to 30 minutes). A parent that is waiting for its subtasks stops waiting as soon as one asks, so its model can answer.
   - `message_subtask`: the parent answers a question, or sends a follow-up that the subtask reads before its next step. A subtask that has already finished continues with the message as a new reply, so the parent can ask for more without starting over.
   - `wait_subtasks`: the parent waits for results and messages.
-- **At the step limit.** A subtask that pauses at the step limit tells its parent so, and the parent continues it with `message_subtask`.
+- **At the step limit.** Subtasks have their own limit (Settings > Usage & limits > Steps per reply (subtasks); 0 = no limit), and the parent's model is told what it is. A subtask that reaches it writes a progress report (done, not done, problems, next) that goes to the parent, which can update the plan and continue it with `message_subtask`.
+- **When tool calls keep failing.** After 3 failed tool calls in a row a subtask stops and asks its parent, with the 3 failures; the parent's model checks what's wrong and tells it what to do next with `message_subtask`. If no answer comes, the subtask stops. A main chat is told to change course after 3 failures in a row and pauses for **Continue** after 6.
+- **Plan and progress files.** With **Plan and progress files** on (Settings > Session defaults), a main chat with a writable folder keeps `.openay/plan.md` (goal, tasks and how to check each one) and `.openay/progress.md` (done, decisions, problems, next) for bigger tasks. Every request of the chat and its subtasks includes them, so long work stays on track when older messages are shortened. Only the main chat changes them; subtasks read them and report to it.
 - **Managing them.** The parent's model can also:
   - `list_subtasks`: all of the chat's subtasks, from this reply or earlier ones, with their status, model, whether the result is still unread, and their latest message;
   - `read_subtask`: read the latest messages of a subtask's chat (20 by default, up to 60, long tool output shortened), while it runs or after;
@@ -306,6 +308,8 @@ The row under the message box shows the chat's folders, Git level, a context gau
 
 ## Plan mode, undo and documents
 - **Mode** (next to the paperclip) switches between **Act** and **Plan**. Plan asks for a plan first: the model only gets tools that read, and the server refuses anything else. Then **Carry out this plan**, or reply with changes.
+- **Questions:** when the model needs you to choose or tell it something only you know, it asks with `ask_user`: the question appears in the chat with its choices as buttons and a box for your own answer (or just type the answer in the message box). **Skip** lets it carry on with its best judgement.
+- **Formatting:** with **Format files after edits** on (Settings > Session defaults, on by default), a file the model writes or edits is run through the formatter its project already uses: Prettier or Biome (from the project's `node_modules`, with its config), Ruff or Black (configured in the project, installed on PATH), gofmt, or rustfmt. Projects without one are left as written, and Undo puts back the version before the change.
 - **Undo changes** under a reply puts back every file it created, edited, moved or deleted. Files changed again afterwards are skipped and listed, and what undo replaces goes to the Trash, so an undo can be undone. Commands and Git actions can't be undone and are listed as such.
 - **Documents**: attach PDF, Word, Excel, PowerPoint, CSV, JSON, code or text files with the paperclip, by pasting, or by dropping. Their text goes to the model with your message. Scanned PDFs have no text: attach page images instead.
 
@@ -328,7 +332,7 @@ The installed app checks GitHub Releases at start and every 6 hours (Settings > 
 ## The window
 - **Sidebar:** New chat, search, the project switcher, your sessions (subtasks under their parent), and at the bottom the Ollama balance and Settings.
 - **Top:** the chat's name, with a menu (rename, session settings, terminal and preview, delete), and on the right **Tasks** (with a count of replies running elsewhere) and **Export**.
-- **Side panel** (hidden until you open it): **Tasks** (Ctrl+T) shows the model's task list for this chat, this chat's subtasks, and replies running in other chats, with their steps, time and model and an **Open** button; **Terminal**, **Files**, **Preview** and **Browser**. Drag its left edge to resize it.
+- **Side panel** (hidden until you open it): **Tasks** (Ctrl+T) shows the model's task list for this chat, this chat's subtasks, and replies running in other chats, with their steps, time and model and an **Open** button; **Terminal**, **Files**, **Changes**, **Preview** and **Browser**. Drag its left edge to resize it. **Changes** shows the diff of every file this chat and its subtasks changed (or only the last reply's changes, or a repository's uncommitted changes), with lines added and removed; click a file to see its diff.
 - **Message box:** attach (paperclip), mode (**Act** or **Plan**), dictation (microphone) and send. Above it, the working line while a reply runs; under it, folders, the permission mode, the context gauge, **Compact**, tokens and the model.
 - **Settings** has one page per tab: Connection, Session defaults, Usage & limits, Memory, Commands, Skills, Connectors, Projects, Scheduled tasks, Activity, Diagnostics, Trash, Shortcuts (every keyboard shortcut), and App & updates.
 - **Desktop notifications** (App & updates, on by default): when a reply finishes or needs your approval while you're in another chat or app, or the window is in the tray. Click one to open the chat. Subtasks notify only when they need you.
@@ -365,7 +369,8 @@ On the first request for each asset, the server downloads its fixed HTTPS URL in
 - `runs.py` — server-side replies: the model/tool loop, live events, approvals, stop, and per-chat usage.
 - `context_budget.py` — the context budget, summaries (compaction), cache-friendly requests and attached documents' text.
 - `projects.py` — projects, memory notes and instruction files.
-- `undo.py` — the journal behind "Undo changes".
+- `undo.py` — the journal behind "Undo changes" and the Changes tab.
+- `formatters.py` — runs the project's own formatter after the model writes a file.
 - `documents.py` — text from PDF, Word, Excel, PowerPoint and text files.
 - `scheduler.py` — scheduled tasks.
 - `worktrees.py` — isolated subtasks in Git worktrees.

@@ -33,8 +33,9 @@ def journal_path(data_dir, chat_id):
     return os.path.join(folder, chat_id + ".jsonl")
 
 
-def set_context(chat_id, run_id):
-    _context.value = (chat_id, run_id) if chat_id and run_id else None
+def set_context(chat_id, run_id, parent_run=None):
+    """parent_run: for a subtask, the main chat's reply that started it (the Changes pane groups by it)."""
+    _context.value = (chat_id, run_id, parent_run) if chat_id and run_id else None
 
 
 def current():
@@ -55,8 +56,19 @@ def record(data_dir, kind, **fields):
     if not ctx:
         return
     entry = dict(fields, kind=kind, run=ctx[1], at=int(time.time()))
+    if len(ctx) > 2 and ctx[2]:
+        entry["parentRun"] = ctx[2]
     with _lock, open(journal_path(data_dir, ctx[0]), "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def all_entries(data_dir, chat_id):
+    """Every journal entry of a chat, oldest first (undone ones included, marked "undone")."""
+    try:
+        with open(journal_path(data_dir, chat_id), encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+    except (OSError, ValueError):
+        return []
 
 
 def entries(data_dir, chat_id, run_id):

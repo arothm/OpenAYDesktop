@@ -80,8 +80,6 @@ RESUME_NOTE = ("[Open AY Desktop restarted to install an update (now version %s)
 MAX_TASKS = 20                # update_tasks: items in a chat's task list
 FROM_CHAT = '[Message from the chat "%s" (id %s). You can answer with message_chat.]\n'
 MAX_TOOL_CALLS_PER_STEP = 25  # more in one model response is a runaway loop (1.17 diagnostics: one step asked for 3,481)
-KEEP_WRITES = 3               # the newest assistant steps whose write/edit arguments are sent in full
-STUB_ARG_CHARS = 300          # older write/edit arguments longer than this are left out of requests (lighten)
 STALE_READ_BATCH = 20_000     # superseded file reads are left out in batches of at least this many tokens (each batch
                               # changes an old message once, so Ollama's cache of the request start is rebuilt rarely)
 MAX_STEER_CHARS = 100_000  # a message typed while a reply runs
@@ -124,6 +122,21 @@ SUMMARY_INSTRUCTIONS = (
     "values instead of paraphrasing them, and keep the order in which things happened. Leave out small talk and text "
     "that carries no information. If a summary so far is given, merge it with the new part into one updated summary, "
     "keeping its order. Never invent anything. At most about 800 words.")
+STEP_REPORT_NOTE = (
+    "You have used the %d steps this reply may take, so you must stop now. Do not call any tools. Write a progress report "
+    "for the main chat, which keeps the project's plan and progress files: what you finished (files changed, checks you ran "
+    "and their results), what is not done yet, problems or decisions it should know about, and exactly what to do next. "
+    "It may tell you to continue from here.")
+FAIL_STREAK = 3   # tool calls failing in a row: a subtask stops and asks the main chat; a main chat is told to change course
+FAIL_PAUSE = 6    # a main chat whose tool calls keep failing pauses for "Continue"
+FAIL_ASKED = ("[Automatic message] Your last %d tool calls failed:\n%s\nYou are paused until the main chat checks this and "
+              "tells you what to do next; its answer follows.")
+FAIL_QUESTION = ("[Automatic: %d tool calls failed in a row, so this subtask stopped and waits for you.]\n%s\n\nFind out what "
+                 "is wrong (read the files or run a check yourself if needed), then reply with message_subtask saying exactly "
+                 "what it should do next.")
+FAIL_NOTE = ("[Automatic message] Your last %d tool calls failed:\n%s\nDon't repeat the same call. Find out why (read the "
+             "file, check the path or the arguments), then take a different approach, or explain the problem to the user.")
+QUESTION_ANSWER_CHARS = 4000
 PLAN_NOTE = (
     "Plan mode: the user wants a plan before anything changes. Investigate with the read-only tools you have, then "
     "reply with a clear, numbered step-by-step plan (files to change, commands to run, risks, and questions for the "
@@ -252,6 +265,9 @@ class Engine:
         run = self.active(chat_id)
         if run is None:
             return False
+        a = run.approval
+        if a and a["kind"] == "question" and text and not images and not documents and run.decide(a["id"], True, text):
+            return "answered"  # the reply was waiting for the answer to its question (ask_user)
         with run.lock:
             if run.inbox_closed:
                 return False
@@ -341,9 +357,9 @@ class Engine:
         if run.thread.is_alive():
             run.abandon()
 
-    def decide(self, chat_id, approval_id, approve):
+    def decide(self, chat_id, approval_id, approve, answer=None):
         run = self.active(chat_id)
-        return bool(run and run.decide(approval_id, approve))
+        return bool(run and run.decide(approval_id, approve, answer))
 
 
 class Run:
@@ -362,6 +378,8 @@ class Run:
         self.first_token = None    # when this step's first text, thinking or tool call arrived
         self.pause = None          # {"balance", "minimumUsd"} while waiting for the balance
         self.wrapping_up = False
+        self.wrap_note = WRAP_UP_NOTE  # what a wrap-up step is told (low balance, or a subtask's step limit)
+        self.fail_streak = []      # the tool calls that failed in a row, most recent last (check_failures)
         self.lock = threading.RLock()
         self.cancelled = threading.Event()
         self.status = "running"
@@ -563,11 +581,18 @@ class Run:
             try: r.close()  # unblocks the streaming read
             except Exception: pass  # noqa: BLE001
 
-    def decide(self, approval_id, approve):
+    def decide(self, approval_id, approve, answer=None):
         with self.lock:
             a = self.approval
             if not a or a["id"] != approval_id or a["event"].is_set():
                 return False
+            if a["kind"] == "question":  # ask_user: the answer's text, or False when the user skipped it
+                text = str(answer or "").strip()[:QUESTION_ANSWER_CHARS]
+                if approve and not text:
+                    return False
+                a["result"] = text if approve else False
+                a["event"].set()
+                return True
             a["result"] = bool(approve)
             a["event"].set()
             return True
@@ -587,7 +612,7 @@ class Run:
             self.set_status("running")
         self.srv.diag("approval", what=self.current_tool or kind, approval=kind, allowed=bool(a["result"]) and not self.cancelled.is_set(),
                       stopped=self.cancelled.is_set(), waitMs=int((time.time() - asked_at) * 1000))
-        return a["result"] and not self.cancelled.is_set()
+        return False if self.cancelled.is_set() else a["result"]  # True/False, or a question's answer text
 
     # ------------------------------------------------------------ the loop
     def _main(self):
@@ -601,7 +626,7 @@ class Run:
             if self.compact_only:
                 self.manual_compact()
                 return
-            cfg = srv.load_config(); limit = int(cfg.get("maxSteps", MAX_STEPS) or 0)
+            limit = srv.step_limit(bool(self.chat.get("parentId")))
             for step in (range(limit) if limit else itertools.count()):
                 if self.engine.restarting:  # the app is restarting for an update: stop here, continue after it
                     self.paused_for_update = True
@@ -653,7 +678,12 @@ class Run:
                               "skipped. Ask for the ones you still need in your next step, a few at a time.]"
                               % (MAX_TOOL_CALLS_PER_STEP, MAX_TOOL_CALLS_PER_STEP + skipped, skipped)})
                 self.save()
+                if not self.check_failures():
+                    break
             else:
+                parent = self.parent
+                if parent is not None and parent.alive and not parent.finishing and not self.cancelled.is_set():
+                    self.wrap_up(STEP_REPORT_NOTE % limit, report=True)  # the main chat gets a progress report
                 self.add({"role": "assistant", "content": "", "model": self.chat["model"],
                           "error": "Paused after %d steps, the limit for one reply (Settings > Usage & limits). "
                                    "Continue to carry on where it stopped." % limit, "stepLimit": True})
@@ -741,6 +771,7 @@ class Run:
         names = {x["function"]["name"] for x in specs}
         system = [srv.instructions_prompt(fcfg), skills.prompt(srv.skills_root(), fcfg.get("skills") or [],
                                                                 "read_skill_file" in names, "run_command" in names)]
+        system.append(srv.working_files_prompt(fcfg, "write_file" in names and not self.plan))
         if specs:
             system.append(srv.tool_system_note(fcfg, specs, where))
         elif fcfg.get("parentId"):  # no tools (a wrap-up, or a model without tools): it's still a helper
@@ -771,7 +802,7 @@ class Run:
             else:
                 msgs.insert(0, {"role": "system", "content": note})
         if self.wrapping_up:
-            msgs.append({"role": "system", "content": WRAP_UP_NOTE})
+            msgs.append({"role": "system", "content": self.wrap_note})
         self.publish(dict(info, type="context"))
         return body, info
 
@@ -1087,14 +1118,50 @@ class Run:
         self.set_status("running")
         return True
 
-    def wrap_up(self):
-        idx = self.add({"role": "assistant", "content": "", "thinking": "", "model": self.chat["model"], "_live": True, "wrapUp": True})
-        tools, self.use_tools, self.wrapping_up = self.use_tools, False, True
+    def wrap_up(self, note=None, report=False):
+        """One last step without tools: a summary before a low-balance pause, or a subtask's progress report at its step limit."""
+        message = {"role": "assistant", "content": "", "thinking": "", "model": self.chat["model"], "_live": True, "wrapUp": True}
+        if report:
+            message["stepReport"] = True
+        idx = self.add(message)
+        tools, self.use_tools, self.wrapping_up, self.wrap_note = self.use_tools, False, True, note or WRAP_UP_NOTE
         try:
             self.stream_step(idx)
         finally:
             self.use_tools, self.wrapping_up = tools, False
         self.save()
+
+    def check_failures(self):
+        """After a step. FAIL_STREAK tool calls failed in a row: a subtask stops and asks the main chat, which checks
+        what's wrong and says what to do; a main chat is told to change course, and pauses (Continue) at FAIL_PAUSE.
+        False ends the reply."""
+        n = len(self.fail_streak)
+        if n < FAIL_STREAK:
+            return True
+        recent = "\n".join("%d. %s" % (k + 1, f) for k, f in enumerate(self.fail_streak[-FAIL_STREAK:]))
+        parent = self.parent
+        if parent is not None and parent.alive and not parent.finishing:
+            self.fail_streak = []
+            self.add({"role": "user", "auto": True, "failures": True, "content": FAIL_ASKED % (FAIL_STREAK, recent)})
+            self.srv.diag("fail_streak", model=self.chat.get("model"), subtask=True, calls=n)
+            answer = self.ask_parent(FAIL_QUESTION % (FAIL_STREAK, recent))
+            if answer is not None:
+                self.add({"role": "user", "auto": True, "fromParent": True, "content": "[Message from the parent chat]\n" + answer})
+                return True
+            if not self.cancelled.is_set():
+                self.add({"role": "assistant", "content": "", "model": self.chat["model"], "failLimit": True,
+                          "error": "Stopped: %d tool calls failed in a row and the main chat didn't answer." % FAIL_STREAK})
+            return False
+        if n == FAIL_STREAK:
+            self.add({"role": "user", "auto": True, "failures": True, "content": FAIL_NOTE % (FAIL_STREAK, recent)})
+            self.srv.diag("fail_streak", model=self.chat.get("model"), subtask=False, calls=n)
+            return True
+        if n >= FAIL_PAUSE:
+            self.fail_streak = []
+            self.add({"role": "assistant", "content": "", "model": self.chat["model"], "failLimit": True,
+                      "error": "Paused: %d tool calls failed in a row. Continue to carry on, or tell it what to change." % n})
+            return False
+        return True
 
     # ------------------------------------------------------------ subtasks
     def start_subtask(self, args):
@@ -1284,24 +1351,17 @@ class Run:
             raise self.srv.ToolError("This reply already sent %d messages, the most allowed." % MAX_MESSAGES)
         return text
 
-    def message_parent(self, idx, args):
-        """A subtask's note or question to the chat that started it."""
+    def ask_parent(self, text, idx=None):
+        """Send the parent a question and wait for its answer (message_subtask). The answer, or None."""
         parent = self.parent
-        text = self._message_text(args)
-        if parent is None or not parent.alive or parent.finishing:
-            raise self.srv.ToolError("The chat that gave you this task isn't waiting for you any more. Put this in your final answer.")
-        wait = args.get("wait_for_reply") in (True, "true", "True", 1)
-        u = {"child": self.chat_id, "title": self.chat.get("title", "Subtask"), "text": text, "question": wait,
+        u = {"child": self.chat_id, "title": self.chat.get("title", "Subtask"), "text": text, "question": True,
              "event": threading.Event(), "answer": None}
-        self.sent += 1
-        if wait:
-            self.question = u
+        self.question = u
+        if idx is not None:
             self.update(idx, display="Asked: " + text[:160], _waitingParent=True)
         with parent.news:
             parent.updates.append(u)
             parent.news.notify_all()
-        if not wait:
-            return "Sent to the parent chat. It sees your message the next time it checks on you."
         end = time.time() + QUESTION_WAIT
         try:
             while not u["event"].is_set() and not self.cancelled.is_set() and time.time() < end:
@@ -1310,9 +1370,28 @@ class Run:
                 u["event"].wait(0.5)
         finally:
             self.question = None
-            self.update(idx, _waitingParent=None)
-        if u["answer"] is not None:
-            return "The parent chat answered:\n\n" + u["answer"]
+            if idx is not None:
+                self.update(idx, _waitingParent=None)
+        return u["answer"]
+
+    def message_parent(self, idx, args):
+        """A subtask's note or question to the chat that started it."""
+        parent = self.parent
+        text = self._message_text(args)
+        if parent is None or not parent.alive or parent.finishing:
+            raise self.srv.ToolError("The chat that gave you this task isn't waiting for you any more. Put this in your final answer.")
+        wait = args.get("wait_for_reply") in (True, "true", "True", 1)
+        self.sent += 1
+        if not wait:
+            u = {"child": self.chat_id, "title": self.chat.get("title", "Subtask"), "text": text, "question": False,
+                 "event": threading.Event(), "answer": None}
+            with parent.news:
+                parent.updates.append(u)
+                parent.news.notify_all()
+            return "Sent to the parent chat. It sees your message the next time it checks on you."
+        answer = self.ask_parent(text, idx)
+        if answer is not None:
+            return "The parent chat answered:\n\n" + answer
         if self.cancelled.is_set():
             raise Denied("Stopped before the parent chat answered.")
         return ("The parent chat didn't answer (its reply ended or it waited too long). Continue with your best judgement "
@@ -1772,8 +1851,14 @@ class Run:
             text, failed = ('Subtask "%s" (id %s) was paused for an app update before finishing. Send it message_subtask '
                             '(for example "Continue") to let it carry on.' % (title, child_id)), False
         elif answer.get("stepLimit"):
-            text, failed = ('Subtask "%s" (id %s) paused at the step limit for one reply, before finishing. To let it carry on '
-                            'where it stopped, send it message_subtask (for example "Continue").' % (title, child_id)), False
+            report = next((m.get("content") for m in reversed(chat.get("messages") or []) if m.get("stepReport") and m.get("content")), "")
+            text = ('Subtask "%s" (id %s) used all its steps for this reply (the limit in Settings) and stopped before finishing.'
+                    % (title, child_id))
+            if report:
+                text += " Its progress report:\n\n" + report[:SUBTASK_RESULT_CHARS]
+            text += ('\n\nUpdate the plan and progress files from this, then send it message_subtask ("Continue", with any '
+                     "corrections) to carry on where it stopped, or start a new subtask for what is left.")
+            failed = False
         elif answer.get("error") and not answer.get("content"):
             text, failed = 'Subtask "%s" failed: %s' % (title, answer["error"]), True
         else:
@@ -1806,7 +1891,7 @@ class Run:
         idx = self.add(message)
         started, denied = time.time(), False
         self.current_tool = name; self.d["toolCalls"] += 1
-        undo.set_context(self.chat_id, self.run_id)  # file changes made now are journaled for "Undo this reply"
+        undo.set_context(self.chat_id, self.run_id, self.parent.run_id if self.parent else None)  # for "Undo this reply" and Changes
         gittools.set_cancel(self.cancelled)  # Git calls end as soon as Stop is pressed
         try:
             if self.plan and name not in srv.READ_ONLY_TOOLS and not (name in srv._mcp_names and srv._mcp_names[name][2]):
@@ -1857,6 +1942,8 @@ class Run:
                 out = self.list_subtasks(idx)
             elif name == "update_tasks":
                 out = self.update_tasks(idx, args)
+            elif name == "ask_user":
+                out = self.ask_user(idx, args)
             elif name == "start_process":
                 out = self.start_process(idx, args)
             elif name == "process_output":
@@ -1881,8 +1968,9 @@ class Run:
             elif name in ("read_memory", "save_memory"):
                 chat = srv.saved_tool_config(self.chat_id)
                 pol = capabilities.policy(chat)
-                if not pol["memory"]:
-                    raise srv.ToolError("Memory is off for this session.")
+                if not pol["memory"] or (name == "save_memory" and not pol["saveMemory"]):
+                    raise srv.ToolError("Memory notes are kept by the main chat: tell it what to save." if pol["memory"]
+                                        else "Memory is off for this session.")
                 if name == "read_memory":
                     out = srv.read_memory_tool(chat)
                 else:
@@ -1936,8 +2024,36 @@ class Run:
             with self.lock:
                 m = self.chat["messages"][idx] if idx < len(self.chat["messages"]) else {}
                 size, failed = len(str(m.get("content") or "")), bool(m.get("isError"))
+                if failed and not denied:  # see check_failures
+                    self.fail_streak.append("%s %s: %s" % (name, str(m.get("display") or "")[:150], " ".join(str(m.get("content") or "").split())[:300]))
+                elif not failed:
+                    self.fail_streak = []
             srv.diag("tool", name=name, ms=int((time.time() - started) * 1000), resultTokens=size // context_budget.CHARS_PER_TOKEN,
                      error=failed and not denied, denied=denied, plan=self.plan, subtask=self.parent is not None)
+
+    def ask_user(self, idx, args):
+        """A question for the user, with optional choices; waits for the answer (or a message typed in the chat)."""
+        srv = self.srv
+        if self.chat.get("parentId"):
+            raise srv.ToolError("Subtasks ask the main chat instead: message_parent with wait_for_reply.")
+        question = str(args.get("question") or "").strip()
+        if not question or len(question) > 2000:
+            raise srv.ToolError("A question of 1-2,000 characters is required.")
+        options = args.get("options") or []
+        options = [options] if isinstance(options, str) else options if isinstance(options, list) else []
+        options = list(dict.fromkeys(str(o).strip()[:200] for o in options if str(o).strip()))[:6]
+        self.update(idx, display=question[:160], _question={"question": question, "options": options})
+        try:
+            answer = self.wait_approval("question", {"question": question, "options": options})
+        finally:
+            self.update(idx, _question=None)
+        if self.cancelled.is_set():
+            raise Denied("Stopped before the user answered.")
+        if answer:
+            self.update(idx, answer=answer)
+            return "The user answered: " + answer
+        return ("The user didn't answer (skipped, or no answer within 30 minutes). Continue with your best judgement and "
+                "say what you assumed.")
 
     def ask(self, idx, data, denied_text):
         """Ask the user to approve a gated action; raises Denied unless they allow it."""
@@ -1968,7 +2084,6 @@ class Run:
 
 
 FILE_CHANGES = {"write_file", "edit_file", "copy_path", "move_path", "delete_path", "restore_path"}
-STUBBED_ARGS = {"write_file": ("content",), "edit_file": ("old_text", "new_text")}
 
 
 def _norm_path(p):
@@ -1981,30 +2096,50 @@ def _norm_path(p):
 HISTORY_NOTE = re.compile(r"^\s*\[\d+ characters, sent earlier; read the file to see its current text\]\s*$")
 
 
+OMITTED = {"role": "omitted"}  # stands in for a message left out of requests (context_budget skips it; indexes stay put)
+
+
+def bad_write(call):
+    """A write the model must never see as an example: no file text (refused since 1.21.2), or the note that
+    1.17.1-1.21.1 put in place of old file text (which models copied into files)."""
+    name, args = parse_call(call)
+    if name == "write_file":
+        return not isinstance(args.get("content"), str) or bool(HISTORY_NOTE.match(args["content"]))
+    if name == "edit_file":
+        return not isinstance(args.get("new_text"), str) or bool(HISTORY_NOTE.match(args["new_text"]))
+    return False
+
+
 def lighten(history):
     """The history as sent to the model (the chat itself keeps everything):
-    - write/edit calls older than the newest KEEP_WRITES tool steps leave their file text out (it's in the file, and the
-      model can read it again). The text is removed, not replaced by a note: models copied such notes into new writes.
-      Writes that did copy the old note (1.17.1-1.21.1) are cleaned the same way, at any age;
+    - write and edit calls keep their whole text. Models copy the shape of earlier calls: when older writes carried a
+      short note instead of their text (1.17.1-1.21.1), models wrote that note into files; when the text was left out
+      (1.21.2), they sent writes with no content, 1,218 times in a row in one subtask;
+    - bad writes (bad_write) and their results are left out once a newer step exists, so no bad call is there to copy
+      (the newest step keeps them, so the model sees what failed);
     - file reads marked stale (Run.mark_stale_reads) carry a note instead of their old content.
     A message changes only once, as it ages, so the start of the request stays the same for Ollama's cache."""
     steps = [i for i, m in enumerate(history) if m.get("role") == "assistant" and m.get("tool_calls")]
-    old = set(steps[:-KEEP_WRITES]) if len(steps) > KEEP_WRITES else set()
-    for i in steps:
-        m = history[i]
-        calls, changed = [], False
-        for call in m["tool_calls"]:
-            fn = (call or {}).get("function") or {}
-            args = fn.get("arguments")
-            keys = STUBBED_ARGS.get(fn.get("name"), ())
-            drop = [k for k in keys if isinstance(args, dict) and isinstance(args.get(k), str)
-                    and ((i in old and len(args[k]) > STUB_ARG_CHARS) or HISTORY_NOTE.match(args[k]))]
-            if drop:
-                args = {k: v for k, v in args.items() if k not in drop}
-                call = dict(call, function=dict(fn, arguments=args)); changed = True
-            calls.append(call)
-        if changed:
-            history[i] = dict(m, tool_calls=calls)
+    for i in steps[:-1]:
+        m, calls = history[i], history[i]["tool_calls"]
+        bad = [k for k, c in enumerate(calls) if bad_write(c)]
+        if not bad:
+            continue
+        j = i + 1
+        while j < len(history) and history[j].get("role") == "tool":
+            j += 1
+        results = list(range(i + 1, j))
+        if len(results) != len(calls) or any(history[r].get("tool_name") != parse_call(c)[0] for r, c in zip(results, calls)):
+            continue  # results not one per call (a stopped step): leave it as it is
+        keep = [k for k in range(len(calls)) if k not in bad]
+        if keep:
+            history[i] = dict(m, tool_calls=[calls[k] for k in keep])
+        elif (m.get("content") or "").strip():
+            history[i] = {k: v for k, v in m.items() if k != "tool_calls"}
+        else:
+            history[i] = dict(OMITTED)
+        for k in bad:
+            history[results[k]] = dict(OMITTED)
     for i, m in enumerate(history):
         if m.get("role") == "tool" and m.get("stale"):
             history[i] = dict(m, content="[An older read of %s, left out: the file was read or changed again later in this chat.]"

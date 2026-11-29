@@ -58,7 +58,7 @@ class SessionDefaultsTests(RunTestCase):
         self.use_defaults({"capabilities": {"webSearch": True, "mode": "auto"}})
         kid = server.load_chat(server.create_subtask_chat(self.chat(), "Helper"))
         p = capabilities.policy(kid)
-        self.assertEqual(("auto", True, "read", False, False), (p["mode"], p["webSearch"], p["git"], p["commands"], p["subtasks"]))
+        self.assertEqual(("auto", True, "push", False, False), (p["mode"], p["webSearch"], p["git"], p["saveMemory"], p["subtasks"]))
 
     def test_saving_rejects_unknown_values(self):
         with self.assertRaises(ValueError): server.clean_session_defaults({"capabilities": {"mode": "everything"}})

@@ -130,7 +130,7 @@ class StepLimitSubtaskTests(test_phase4.SubtaskTestCase):
         self.script = [call("start_subtask", task="long job", title="Long"), say("ok")]
         chat = self.run_to_end(cid)
         result = next(m for m in chat["messages"] if m.get("tool_name") == "start_subtask")
-        self.assertIn("paused at the step limit", result["content"]); self.assertIn("message_subtask", result["content"])
+        self.assertIn("used all its steps", result["content"]); self.assertIn("message_subtask", result["content"])
         self.assertFalse(result.get("isError"))
 
 

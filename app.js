@@ -206,6 +206,7 @@ function applyEvent(id, ev) {
     case "status":
       if (ev.started) state.runStarted = ev.started;
       setRunStatus(ev.status);
+      if (ev.status === "idle" && typeof renderChanges === "function" && !$("#panel").hidden && panel.tab === "changes") renderChanges();
       if (ev.model && ev.model !== chat.model) { chat.model = ev.model; state.selectedModel = ev.model; updateModelBtn(); const meta = state.chats.find((c) => c.id === chat.id); if (meta) meta.model = ev.model; }
       if (ev.status === "idle") { loadChats(); loadUndoRuns().then(renderMessages); }
       break;
@@ -250,6 +251,7 @@ function toolDoing(m) {
   if (m._approval) return `Waiting for you to review ${baseName(m._approval.path)}`;
   if (m._actionApproval || m._modelApproval) return "Waiting for your approval";
   if (m._waitingParent) return "Waiting for the parent chat's answer";
+  if (m._question) return "Waiting for your answer";
   const verb = TOOL_DOING[m.tool_name] || (/^(git|gh)_/.test(m.tool_name || "") ? "Checking Git" : "Using " + (TOOL_LABEL[m.tool_name] || m.tool_name || "a tool").toLowerCase());
   const d = String(m.display || "");
   if (["read_file", "list_directory", "write_file", "edit_file", "read_skill_file"].includes(m.tool_name)) return `${verb} ${baseName(d.split(" → ").pop())}`;
@@ -258,13 +260,13 @@ function toolDoing(m) {
   return verb;
 }
 function workingText() {
-  if (state.runStatus === "waiting") return "Waiting for your approval";
+  if (state.runStatus === "waiting") return state.question ? "Waiting for your answer" : "Waiting for your approval";
   if (state.runStatus === "wrapping") return "Wrapping up: the Ollama balance is low";
   if (state.compacting) return "Summarizing earlier messages";
   const msgs = state.chat?.messages || [];
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i];
-    if (m.role === "tool" && (m._running || m._approval || m._actionApproval || m._modelApproval)) return toolDoing(m);
+    if (m.role === "tool" && (m._running || m._approval || m._actionApproval || m._modelApproval || m._question)) return toolDoing(m);
     if (m.role === "assistant" && m._live) return m.content ? "Writing" : m.thinking ? "Thinking" : "Working";
     if (m.role === "user" && !m.auto) break;
   }
@@ -365,8 +367,8 @@ async function deleteChat(id) {
 }
 
 // Rendering
-const TOOL_LABEL = { list_directory: "Listed folder", read_file: "Read file", search_files: "Searched files", write_file: "Wrote file", edit_file: "Edited file", create_folder: "Created folder", copy_path: "Copied item", move_path: "Moved/renamed item", delete_path: "Moved to trash", restore_path: "Restored item", set_session_model: "Changed model", web_search: "Searched the web", web_fetch: "Read web page", start_subtask: "Subtask", message_subtask: "Messaged subtask", set_subtask_mode: "Changed subtask mode", rename_subtask: "Renamed subtask", read_subtask: "Read subtask", list_subtasks: "Listed subtasks", delete_subtask: "Deleted subtask", wait_subtasks: "Waited for subtasks", message_parent: "Messaged parent chat", read_skill_file: "Read skill file", git_status: "Git status", git_diff: "Git diff", git_log: "Git log", git_show: "Git show", git_branches: "Git branches", git_commit: "Git commit", git_push: "Git push", gh_pr_list: "Pull requests", gh_pr_create: "Opened pull request", run_command: "Ran command" };
-const TOOL_ICON = { list_directory: "folder", read_file: "file", search_files: "search", write_file: "edit", edit_file: "edit", create_folder: "folder", copy_path: "copy", move_path: "file", delete_path: "trash", restore_path: "restore", set_session_model: "model", web_search: "globe", web_fetch: "globe", start_subtask: "subtask", message_subtask: "subtask", set_subtask_mode: "shield", rename_subtask: "edit", read_subtask: "eye", list_subtasks: "subtask", delete_subtask: "trash", wait_subtasks: "subtask", message_parent: "subtask", read_skill_file: "skills", run_command: "terminal" };
+const TOOL_LABEL = { list_directory: "Listed folder", read_file: "Read file", search_files: "Searched files", write_file: "Wrote file", edit_file: "Edited file", create_folder: "Created folder", copy_path: "Copied item", move_path: "Moved/renamed item", delete_path: "Moved to trash", restore_path: "Restored item", set_session_model: "Changed model", web_search: "Searched the web", web_fetch: "Read web page", start_subtask: "Subtask", message_subtask: "Messaged subtask", set_subtask_mode: "Changed subtask mode", rename_subtask: "Renamed subtask", read_subtask: "Read subtask", list_subtasks: "Listed subtasks", ask_user: "Asked you", delete_subtask: "Deleted subtask", wait_subtasks: "Waited for subtasks", message_parent: "Messaged parent chat", read_skill_file: "Read skill file", git_status: "Git status", git_diff: "Git diff", git_log: "Git log", git_show: "Git show", git_branches: "Git branches", git_commit: "Git commit", git_push: "Git push", gh_pr_list: "Pull requests", gh_pr_create: "Opened pull request", run_command: "Ran command" };
+const TOOL_ICON = { list_directory: "folder", read_file: "file", search_files: "search", write_file: "edit", edit_file: "edit", create_folder: "folder", copy_path: "copy", move_path: "file", delete_path: "trash", restore_path: "restore", set_session_model: "model", web_search: "globe", web_fetch: "globe", start_subtask: "subtask", message_subtask: "subtask", set_subtask_mode: "shield", rename_subtask: "edit", read_subtask: "eye", list_subtasks: "subtask", ask_user: "thought", delete_subtask: "trash", wait_subtasks: "subtask", message_parent: "subtask", read_skill_file: "skills", run_command: "terminal" };
 const toolIcon = (name) => TOOL_ICON[name] || (/^(git|gh)_/.test(name || "") ? "git" : "settings");
 // Messages added since the chat was opened slide in; re-rendering an existing message never animates it again.
 const shown = { chatId: null, count: 0 };
@@ -374,7 +376,18 @@ const enterCls = (idx) => (idx >= shown.count ? " enter" : "");
 function approvalCard(idx, icon, tint, question, detail, buttons) {
   return `<div class="approve${enterCls(idx)}" data-idx="${idx}"><span class="sq ${tint}">${ic(icon)}</span><div class="info"><div class="q">${question}</div><div class="detail">${detail}</div></div><div class="btns">${buttons}</div></div>`;
 }
+function questionCard(m, idx) {  // ask_user: the model waits for the user's answer
+  const q = m._question; const opts = (q.options || []).map((o, i) => `<button class="btn sm" type="button" data-answer="${i}">${esc(o)}</button>`).join("");
+  return `<div class="approve ask-card${enterCls(idx)}" data-idx="${idx}"><span class="sq teal">${ic("thought")}</span><div class="info"><div class="q">${esc(q.question)}</div>
+    ${opts ? `<div class="ask-opts">${opts}</div>` : ""}<div class="ask-own"><input class="input" type="text" data-answer-text maxlength="3990" placeholder="${opts ? "Or type your own answer" : "Type your answer"}" aria-label="Your answer"><button class="btn sm primary" type="button" data-answer-send>Send</button><button class="btn sm ghost" type="button" data-answer-skip title="Let it carry on without an answer">Skip</button></div></div></div>`;
+}
+function answerQuestion(text) {
+  const pending = state.question; if (!pending || pending.sent) return; pending.sent = true;
+  api("/api/runs/approve", { method: "POST", body: JSON.stringify({ chatId: pending.chatId, approvalId: pending.id, approve: text != null, answer: text || "" }) })
+    .catch((e) => { pending.sent = false; toast(e.message); });
+}
 function toolHTML(m, idx) {
+  if (m._question) return questionCard(m, idx);
   if (m._actionApproval) { const t = m._actionApproval.title; const k = actionKind(t);
     return approvalCard(idx, k.icon, k.tint, esc(t), "Nothing has happened yet. This needs your approval.", `<button class="btn" data-action-approve="no" type="button">Deny</button><button class="btn primary" data-action-review="yes" type="button">Review</button>`); }
   if (m._modelApproval) return approvalCard(idx, "model", "teal", `Switch this session to ${esc(m._modelApproval.model)}?`, "Nothing has changed yet. The model is waiting for your approval.", `<button class="btn" data-model-approve="no" type="button">Keep current</button><button class="btn primary" data-model-review="yes" type="button">Review change</button>`);
@@ -417,7 +430,7 @@ function msgHTML(m, idx, isLast) {
   const undoRun = !m._live && (turn.runs || []).filter((r) => state.undoRuns.includes(r)).pop();
   const nChanged = undoRun ? (state.chat?.messages || []).filter((x) => x.runId === undoRun).length : 0;
   const undoBtn = undoRun ? `<span class="help">${nChanged} file change${nChanged === 1 ? "" : "s"} in this reply</span><button class="btn sm ghost" type="button" data-undo="${esc(undoRun)}" title="Put back the files this reply changed">${ic("undo", "sm")}Undo changes</button>` : "";
-  const goOn = m.stepLimit && isLast && !m._live && !busy() ? `<div class="plan-go"><button class="btn sm primary" type="button" data-continue>${ic("play", "sm")}Continue</button><span class="help">Carries on where it stopped. Change the limit in Settings &gt; Usage &amp; limits.</span></div>` : "";
+  const goOn = (m.stepLimit || m.failLimit) && isLast && !m._live && !busy() ? `<div class="plan-go"><button class="btn sm primary" type="button" data-continue>${ic("play", "sm")}Continue</button><span class="help">${m.failLimit ? "Carries on, or type what it should change instead." : "Carries on where it stopped. Change the limit in Settings &gt; Usage &amp; limits."}</span></div>` : "";
   const planBtn = turn.plan && isLast && !m._live && !m.error && !busy() ? `<div class="plan-go"><button class="btn sm primary" type="button" data-carry-out>${ic("play", "sm")}Carry out this plan</button><span class="help">Or reply with changes to the plan first.</span></div>` : "";
   // The working line above the message box shows a reply in progress and the model picker names the model, so a
   // reply shows nothing until text arrives, and names its model only when it isn't the chat's current one
@@ -533,7 +546,7 @@ async function steer(text) {
   try {
     const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ chatId: state.chat.id, text, steer: true, think: thinkOption(), images,
       documents: docs.map((d) => ({ name: d.name, text: d.text, note: d.note })) }) });
-    toast(r.queued ? "Sent. The reply reads it before its next step." : "Sent");
+    toast(r.answered ? "Sent as your answer" : r.queued ? "Sent. The reply reads it before its next step." : "Sent");
   } catch (e) {  // put it back so nothing is lost
     toast(e.message);
     if (!$("#input").value) { $("#input").value = text; autoGrow(); }
@@ -625,6 +638,8 @@ function showApproval(a) {
     $("#aaTitle").textContent = a.data.title || "Allow this action?"; $("#aaDetail").textContent = a.data.detail || ""; $("#aaWhy").textContent = a.data.why || "";
     const k = actionKind(a.data.title); $("#aaIcon").className = "sq lg " + k.tint; $("#aaIcon").innerHTML = ic(k.icon);
     $("#actionApproveBack").classList.add("open"); $("#aaAllow").focus();
+  } else if (a.kind === "question") {
+    if (state.question?.id !== a.id) state.question = { id: a.id, chatId: state.chat.id, sent: false };
   } else if (a.kind === "model") {
     if (state.modelApproval?.id === a.id) return; const r = a.data;
     state.modelApproval = { id: a.id, chatId: state.chat.id, decided: false };
@@ -638,6 +653,7 @@ function closeApproval(id) {
   if (state.approval && (!id || state.approval.id === id)) { state.approval = null; $("#previewBack").classList.remove("open"); }
   if (state.modelApproval && (!id || state.modelApproval.id === id)) { state.modelApproval = null; $("#modelApproveBack").classList.remove("open"); }
   if (state.actionApproval && (!id || state.actionApproval.id === id)) { state.actionApproval = null; $("#actionApproveBack").classList.remove("open"); }
+  if (state.question && (!id || state.question.id === id)) state.question = null;
 }
 function decideActionApproval(approved) {
   const pending = state.actionApproval; if (!pending || pending.decided) return; pending.decided = true; state.actionApproval = null; $("#actionApproveBack").classList.remove("open");
@@ -709,7 +725,7 @@ function openSettings(tab, opts) {
   $("#apiKey").placeholder = c.hasApiKey ? `Saved ${c.apiKeyHint || "(from OLLAMA_API_KEY)"} - leave blank to keep` : "Paste key…";
   $("#clearKey").disabled = !c.hasApiKey; $("#versionLabel").textContent = `Open AY Desktop ${c.version || ""}`;
   $("#updateStatus").textContent = `Checks github.com/${c.repository || "arothm/OpenAYDesktop"}`; $("#openUpdate").hidden = true;
-  $("#dailyLimit").value = c.dailyTokenLimit || 0; $("#chatLimit").value = c.chatTokenLimit || 0; $("#maxRuns").value = c.maxConcurrentRuns || 4; $("#maxSteps").value = c.maxSteps ?? 100; $("#allowedCommands").value = (c.allowedCommands || []).join("\n"); $("#minBalance").value = c.minBalanceUsd ?? 1;
+  $("#dailyLimit").value = c.dailyTokenLimit || 0; $("#chatLimit").value = c.chatTokenLimit || 0; $("#maxRuns").value = c.maxConcurrentRuns || 4; $("#maxSteps").value = c.maxSteps ?? 100; $("#maxSubSteps").value = c.maxSubtaskSteps ?? c.maxSteps ?? 100; $("#allowedCommands").value = (c.allowedCommands || []).join("\n"); $("#minBalance").value = c.minBalanceUsd ?? 1;
   $("#setVer").textContent = c.version ? "Version " + c.version : "";
   $("#keyState").className = "key-state" + (c.hasApiKey ? " ok" : ""); $("#keyState").textContent = c.hasApiKey ? `Saved ${c.apiKeyHint || "(from OLLAMA_API_KEY)"}` : "Not set";
   renderSettingsBalance(); renderToday(); fillDefaults();
@@ -719,6 +735,7 @@ function openSettings(tab, opts) {
   $("#keepInTray").checked = c.keepInTray === true; $("#startAtLogin").checked = c.startAtLogin === true;
   $("#updateRestart").value = c.updateRestart === "now" ? "now" : "quit"; $("#updateRestart").closest(".perm").hidden = !window.openay?.updates;
   $("#chatMessages").checked = c.chatMessages === true; $("#notifyOn").checked = c.notifications !== false; $("#browserTools").checked = c.browserTools !== false;
+  $("#workingFiles").checked = c.workingFiles !== false; $("#formatAfterEdits").checked = c.formatAfterEdits !== false;
   $("#notifyOn").closest(".perm").hidden = !window.openay?.notify;
   for (const id of ["#keepInTray", "#startAtLogin"]) $(id).closest(".perm").hidden = !window.openay?.setBackground;
   $("#globalMemory").value = ""; state.memoryLoaded = null;
@@ -792,11 +809,12 @@ async function checkUpdates() {
 async function saveSettings() {
   const budget = document.querySelector("#ctxBudget .primary")?.dataset.budget || "full";
   const body = { defaultModel: $("#defaultModel").value, dailyTokenLimit: Number($("#dailyLimit").value || 0),
-                 chatTokenLimit: Number($("#chatLimit").value || 0), maxConcurrentRuns: Number($("#maxRuns").value || 4), maxSteps: Number($("#maxSteps").value || 0), minBalanceUsd: Number($("#minBalance").value || 0),
+                 chatTokenLimit: Number($("#chatLimit").value || 0), maxConcurrentRuns: Number($("#maxRuns").value || 4), maxSteps: Number($("#maxSteps").value || 0), maxSubtaskSteps: Number($("#maxSubSteps").value || 0), minBalanceUsd: Number($("#minBalance").value || 0),
                  allowedCommands: $("#allowedCommands").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
                  contextBudget: budget, autoUpdate: $("#autoUpdate").checked, quickEntry: $("#quickEntry").checked,
                  keepInTray: $("#keepInTray").checked, startAtLogin: $("#startAtLogin").checked,
-                 updateRestart: $("#updateRestart").value, chatMessages: $("#chatMessages").checked, notifications: $("#notifyOn").checked, browserTools: $("#browserTools").checked };
+                 updateRestart: $("#updateRestart").value, chatMessages: $("#chatMessages").checked, notifications: $("#notifyOn").checked, browserTools: $("#browserTools").checked,
+                 workingFiles: $("#workingFiles").checked, formatAfterEdits: $("#formatAfterEdits").checked };
   if (state.defaultsLoaded) body.sessionDefaults = readDefaults();
   const key = $("#apiKey").value.trim(); if (key) body.apiKey = key;
   if (state.clearKey && !key) body.clearApiKey = true;
@@ -1248,9 +1266,16 @@ $("#messages").addEventListener("click", async (e) => {
   if (e.target.closest("[data-show-summary]")) { const box = e.target.closest(".summary-divider").nextElementSibling; box.hidden = !box.hidden; return; }
   if (e.target.closest("[data-carry-out]")) { send("Go ahead and carry out the plan."); return; }
   if (e.target.closest("[data-continue]")) { send("Continue where you left off."); return; }
+  const ans = e.target.closest("[data-answer]");
+  if (ans) { const q = state.chat?.messages[+ans.closest("[data-idx]").dataset.idx]?._question; if (q) answerQuestion(q.options[+ans.dataset.answer]); return; }
+  if (e.target.closest("[data-answer-send]")) { const v = e.target.closest(".ask-card").querySelector("[data-answer-text]").value.trim(); if (v) answerQuestion(v); return; }
+  if (e.target.closest("[data-answer-skip]")) { answerQuestion(null); return; }
   const un = e.target.closest("[data-undo]"); if (un) { openUndo(un.dataset.undo); return; }
   const msgEl = e.target.closest(".msg"); if (!msgEl) return; const idx = +msgEl.dataset.idx; const m = state.chat?.messages[idx];
   if (e.target.closest(".act-copy")) { await navigator.clipboard.writeText(m.content); toast("Copied"); } else if (e.target.closest(".act-regen")) regenerate(); else if (e.target.closest(".act-edit")) editMessage(idx);
+});
+$("#messages").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.matches("[data-answer-text]") && e.target.value.trim()) { e.preventDefault(); answerQuestion(e.target.value.trim()); }
 });
 $("#previewAllow").addEventListener("click", () => decideApproval(true)); $("#previewDeny").addEventListener("click", () => decideApproval(false));
 $("#maAllow").addEventListener("click", () => decideModelApproval(true)); $("#maDeny").addEventListener("click", () => decideModelApproval(false));

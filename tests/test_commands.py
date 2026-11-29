@@ -133,7 +133,7 @@ class RunCommandToolTests(RunTestCase):
         self.assertNotIn("run_command", names(server.saved_tool_config(self.chat(write=False))))
         parent = server.saved_tool_config(self.chat())
         self.assertIn("run_command", names(parent))
-        self.assertFalse(capabilities.policy(dict(parent, parentId="p"))["commands"])
+        self.assertTrue(capabilities.policy(dict(parent, parentId="p"))["commands"])  # 1.22: subtasks run commands too
 
 
 if __name__ == "__main__":

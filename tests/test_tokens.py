@@ -65,7 +65,7 @@ class BudgetTests(unittest.TestCase):
         with mock.patch.object(server, "load_config", return_value={"allowedCommands": ["npm test"]}):
             specs, _ = server.tool_specs(cfg)
             plan, _ = server.tool_specs(cfg, plan=True)
-        self.assertLess(len(json.dumps(specs)), 14_000)  # every tool a chat can have, browser and processes included (~3.4k tokens, cached; Settings can drop the browser ones)
+        self.assertLess(len(json.dumps(specs)), 14_500)  # every tool a chat can have, browser, processes and ask_user included (~3.5k tokens, cached; Settings can drop the browser ones)
         self.assertTrue({s["function"]["name"] for s in plan} <= server.READ_ONLY_TOOLS)
         self.assertNotIn("write_file", {s["function"]["name"] for s in plan})
 
@@ -86,6 +86,10 @@ class CompactionRunTests(RunTestCase):
             return scripted(path, body, timeout)
         self.fail_summary = False
         self.wrap = mock.patch.object(server, "upstream", side_effect=upstream); self.wrap.start(); self.patches.append(self.wrap)
+
+    def run_to_end(self, cid, **kw):  # the plan-file note's ~150 tokens would tip this budget-sized history into a new summary
+        with mock.patch.object(server, "working_files_prompt", return_value=""):
+            return super().run_to_end(cid, **kw)
 
     def long_chat(self, turns=12):
         cid = self.chat(memory=False)

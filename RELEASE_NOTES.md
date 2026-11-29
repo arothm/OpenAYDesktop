@@ -1,3 +1,26 @@
+# Open AY Desktop 1.22.0
+
+## Fixed
+- **A subtask could loop on a failed write for hours.** Since 1.21.2, older file writes were sent to the model without their text, and models copied that: one subtask sent 1,218 writes with no content in a row, each re-sending its whole conversation. File writes are now always sent with their full text, and writes that failed for having no content (or that copied the old placeholder note) are left out of what the model sees once a newer step exists, so there's no bad example to copy.
+
+## Added
+- **Subtasks ask the main chat when they keep failing.** After 3 failed tool calls in a row, a subtask stops and sends the main chat the failures; the main chat's model checks what's wrong and tells it what to do next, and the subtask carries on with that answer. Without an answer it stops instead of looping. A main chat is told to change course after 3 failures in a row and pauses for Continue after 6.
+- **Separate step limits for main chats and subtasks** (Settings > Usage & limits; 0 = no limit). Subtasks follow the main chats' limit until you set theirs. The main chat is told the subtask limit before it starts subtasks, and a subtask that reaches it writes a progress report for the main chat (done, not done, problems, next), which can continue it.
+- **Plan and progress files.** For bigger tasks the main chat keeps `.openay/plan.md` (goal, tasks and how to check each one) and `.openay/progress.md` (done, decisions, problems, next) in its project folder. Every request of the chat and its subtasks includes them, so long work stays on track when older messages are shortened. Only the main chat changes them; subtasks read them and report to it. On by default (Settings > Session defaults).
+- **Questions with choices.** The model can ask you a question (`ask_user`); it shows in the chat with its choices as buttons and a box for your own answer, or you can type the answer in the message box. Skip lets it carry on.
+- **Format files after edits.** After the model writes a file, the formatter its project already uses runs on it: Prettier or Biome, Ruff or Black, gofmt or rustfmt. Projects without one are left as written. On by default (Settings > Session defaults).
+- **Changes tab** in the side panel: the diff of every file this chat and its subtasks changed, of the last reply only, or a repository's uncommitted changes.
+
+## Changed
+- **Subtasks can do what a main chat in their mode can:** files, commands and background processes (so they can build and test their work), and Git up to push. They still can't start subtasks of their own, change their model (the main chat picks it), save memory notes or change the `.openay` files; they can now read memory notes.
+
+## Verification
+- 302 automated tests (22 new).
+- A live check in the window: a question answered with a choice, the Changes tab with a chat's edits and new file, and the step-limit settings saved and read back.
+- The packaged-app smoke test.
+
+---
+
 # Open AY Desktop 1.21.2
 
 ## Fixed

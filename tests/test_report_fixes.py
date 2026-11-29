@@ -27,16 +27,13 @@ def write_step(path, text):
 
 
 class LightenTests(unittest.TestCase):
-    def test_old_write_contents_become_a_note_and_recent_ones_stay(self):
+    def test_write_contents_are_always_sent_whole(self):  # 1.22: shortened or missing text was copied by models
         big = "x" * 5_000
         history = [{"role": "user", "content": "go"}]
         for n in range(5):
             history += [write_step("f%d.txt" % n, big), {"role": "tool", "tool_name": "write_file", "content": "Wrote f%d.txt" % n}]
         out = runs.lighten(json.loads(json.dumps(history)))
-        args = [m["tool_calls"][0]["function"]["arguments"] for m in out if m.get("tool_calls")]
-        self.assertTrue(all("content" not in a and a["path"] for a in args[:2]))  # left out, with nothing a model could copy (1.21.2)
-        self.assertEqual([big] * 3, [a["content"] for a in args[2:]])
-        self.assertEqual(big, history[1]["tool_calls"][0]["function"]["arguments"]["content"])  # the chat itself keeps everything
+        self.assertEqual([big] * 5, [m["tool_calls"][0]["function"]["arguments"]["content"] for m in out if m.get("tool_calls")])
 
     def test_small_edits_are_kept(self):
         step = {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "edit_file", "arguments": {"path": "a", "old_text": "x", "new_text": "y"}}}]}

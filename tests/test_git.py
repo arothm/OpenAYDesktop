@@ -39,11 +39,12 @@ class GitTestCase(RunTestCase):
         git(self.repo, "remote", "add", "origin", str(self.remote))
 
     def git_chat(self, mode="push", write=True):
-        """mode "push": a chat (every chat can use Git up to push). "read": a subtask, which gets read-only Git."""
+        """mode "push": a chat (every chat can use Git up to push). "read": a chat with Git limited to reading."""
         c = server.create_chat({"model": "m1", "folders": [{"path": str(self.repo), "write": write}]})
-        if mode == "read":
-            with server.chat_lock(c["id"]):
-                chat = server.load_chat(c["id"]); chat["parentId"] = "p"; server.save_chat(c["id"], chat)
+        if mode == "read":  # since 1.22 no chat is limited to reading (subtasks commit too): the policy is patched
+            real = capabilities.policy
+            p = mock.patch.object(capabilities, "policy", side_effect=lambda chat: dict(real(chat), git="read") if chat.get("id") == c["id"] else real(chat))
+            p.start(); self.addCleanup(p.stop)
         return c["id"]
 
     def tool(self, cid, name, **args):
@@ -75,8 +76,11 @@ class ReadToolTests(GitTestCase):
         self.assertIn("outside the shared folders", str(e.exception))
         with self.assertRaises(server.ToolError): self.tool(c["id"], "git_status", repo=str(self.outside))
 
-    def test_subtasks_get_read_only_git(self):
-        self.assertEqual("read", capabilities.policy(server.load_chat(self.git_chat("read")))["git"])
+    def test_subtasks_get_git_like_main_chats(self):
+        c = server.create_chat({"model": "m1", "folders": [{"path": str(self.repo), "write": True}]})
+        with server.chat_lock(c["id"]):
+            chat = server.load_chat(c["id"]); chat["parentId"] = "p"; server.save_chat(c["id"], chat)
+        self.assertEqual("push", capabilities.policy(server.load_chat(c["id"]))["git"])
 
 
 class CommitTests(GitTestCase):

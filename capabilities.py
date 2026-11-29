@@ -15,9 +15,10 @@ import uuid
 #                commits, pushes and model changes ask. After the chat reads web content, every command asks.
 #     "bypass" - nothing asks, web content or not
 #   webSearch: the chat may search the web and open pages (any address, without asking)
-# Every top-level chat can use files (in folders with Allow edits), Git up to push, commands (in folders with
-# Allow edits), subtasks, instruction files and memory. A subtask gets read-only Git, no commands, no subtasks,
-# no memory and a fixed model.
+# Every chat can use files (in folders with Allow edits), Git up to push, commands (in folders with Allow edits),
+# instruction files and memory notes. Since 1.22 a subtask has the same permissions as a main chat in the same mode,
+# except: no subtasks of its own, a model the main chat picks (fixed), and memory it can read but not save (the main
+# chat keeps memory and the .openay working files).
 DEFAULT_POLICY = {"mode": "manual", "webSearch": False}
 MODES = ("manual", "auto", "bypass")
 GIT_MODES = ("off", "read", "commit", "push")
@@ -44,7 +45,7 @@ def policy(chat):
     """What this chat may do and what asks first, from its mode and web search setting (see the top of this file).
 
     Keys: mode, webSearch, editMode ("review" = every write asks), fileManage, deleteFiles, git, commands,
-    subtasks, instructions, memory, modelControl ("ask" | "allowed" | "fixed"), untrusted (read web content),
+    subtasks, instructions, memory (read), saveMemory, modelControl ("ask" | "allowed" | "fixed"), untrusted (read web content),
     askFileOps (file operations ask), askEveryCommand (even allowed-list commands ask), askGit (commits and pushes
     ask), askMemory (saving memory asks).
     """
@@ -58,11 +59,12 @@ def policy(chat):
         "mode": mode, "webSearch": bool(saved.get("webSearch")), "untrusted": untrusted,
         "editMode": "review" if mode == "manual" else "auto",
         "fileManage": writable, "deleteFiles": writable,
-        "git": "read" if child else "push",  # subtasks never commit or push
-        "commands": writable and not child,  # needs a writable folder; never in subtasks
+        "git": "push",
+        "commands": writable,  # needs a writable folder
         "subtasks": not child,  # one level only
         "instructions": True,
-        "memory": not child,  # helpers neither read nor save memory
+        "memory": True,
+        "saveMemory": not child,  # the main chat keeps memory; a subtask reports what to save
         "modelControl": "fixed" if child else ("allowed" if bypass else "ask"),
         "askFileOps": mode == "manual",
         # Manual: every command. Auto: commands off the allowed list, and all of them once web content was read.

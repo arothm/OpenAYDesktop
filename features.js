@@ -143,8 +143,8 @@ $("#schedRunNow").addEventListener("click", async () => {
 
 // ---------------------------------------------------------------- the side panel: Tasks, Terminal, Files, Preview, Browser
 const panel = { tab: "tasks" };
-const PANES = { tasks: "#tasksPane", terminal: "#termPane", files: "#filesPane", preview: "#previewPane", browser: "#browserPane" };
-const TAB_BTNS = { tasks: "#tabTasks", terminal: "#tabTerminal", files: "#tabFiles", preview: "#tabPreview", browser: "#tabBrowser" };
+const PANES = { tasks: "#tasksPane", terminal: "#termPane", files: "#filesPane", changes: "#changesPane", preview: "#previewPane", browser: "#browserPane" };
+const TAB_BTNS = { tasks: "#tabTasks", terminal: "#tabTerminal", files: "#tabFiles", changes: "#tabChanges", preview: "#tabPreview", browser: "#tabBrowser" };
 function togglePanel(open) {
   const show = open ?? $("#panel").hidden; $("#panel").hidden = !show;
   if (show) { setTab(panel.tab); } else if (typeof brViewTell === "function") brViewTell();
@@ -159,6 +159,7 @@ function refreshPanel() {
   if ($("#panel").hidden) return;
   if (panel.tab === "terminal") renderTermTabs();
   else if (panel.tab === "files") renderFiles();
+  else if (panel.tab === "changes") renderChanges();
   else if (panel.tab === "preview") renderPreviewList();
   else if (panel.tab === "browser") ensureBrowser();
 }
@@ -373,9 +374,39 @@ async function showPreview() {
 $("#previewPick").addEventListener("change", showPreview); $("#previewReload").addEventListener("click", showPreview);
 $("#tabTasks").addEventListener("click", () => setTab("tasks")); $("#tasksBtn").addEventListener("click", toggleTasks);
 $("#tabTerminal").addEventListener("click", () => setTab("terminal")); $("#tabPreview").addEventListener("click", () => setTab("preview"));
-$("#tabFiles").addEventListener("click", () => setTab("files")); $("#tabBrowser").addEventListener("click", () => setTab("browser"));
+$("#tabFiles").addEventListener("click", () => setTab("files")); $("#tabChanges").addEventListener("click", () => setTab("changes")); $("#tabBrowser").addEventListener("click", () => setTab("browser"));
 $("#panelClose").addEventListener("click", () => togglePanel(false));
 addEventListener("keydown", (e) => { if (e.ctrlKey && e.key.toLowerCase() === "j") { e.preventDefault(); if ($("#panel").hidden || panel.tab !== "terminal") { togglePanel(true); setTab("terminal"); } else togglePanel(false); } });
+
+// ---------------------------------------------------------------- Changes: what this chat changed, its last reply, or Git
+const changes = { seq: 0, open: new Set() };
+function diffLines(text) {  // the file's path is in the row, so the ---/+++ header lines are left out
+  return text.split("\n").filter((l, i) => !(i < 2 && (l.startsWith("---") || l.startsWith("+++")))).map((l) => {
+    const k = l.startsWith("@@") ? "hunk" : l.startsWith("+++") || l.startsWith("---") ? "meta" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "";
+    return `<span class="l ${k}">${esc(l) || " "}</span>`;
+  }).join("");
+}
+async function renderChanges() {
+  const list = $("#changesList"); if (!state.chat?.id) { list.innerHTML = '<div class="empty-note">Open a chat to see what it changed.</div>'; $("#changesSum").textContent = ""; return; }
+  const seq = ++changes.seq; const scope = $("#changesScope").value;
+  try {
+    const r = await api(`/api/changes?chatId=${encodeURIComponent(state.chat.id)}&scope=${scope}`); if (seq !== changes.seq) return;
+    const n = r.files.length;
+    $("#changesSum").innerHTML = n ? `${n} file${n === 1 ? "" : "s"} · <span class="a">+${r.added}</span> <span class="d">−${r.removed}</span>` : "";
+    if (!n) { list.innerHTML = `<div class="empty-note">${scope === "git" ? (r.repos?.length ? "No uncommitted changes." : "None of this chat's writable folders is a Git repository.") : "No file changes yet."}</div>`; return; }
+    const words = { added: "new", deleted: "deleted", modified: "", moved: "moved" };
+    list.innerHTML = r.files.map((f) => {
+      const open = changes.open.has(f.path) ? " open" : "";
+      const tag = words[f.status] ? `<span class="tag ${f.status}">${words[f.status]}</span>` : "";
+      const counts = f.status === "moved" ? `<span class="help">from ${esc(baseName(f.from))}</span>` : `<span class="a">+${f.added}</span><span class="d">−${f.removed}</span>`;
+      const body = f.diff ? `<pre class="diff">${diffLines(f.diff.replace(/\n$/, ""))}</pre>` : "";
+      const note = f.note ? `<div class="help change-note">${esc(f.note)}</div>` : "";
+      return `<details class="change"${open} data-path="${esc(f.path)}"><summary title="${esc(f.path)}">${ic("file", "sm")}<span class="cname">${esc(baseName(f.path))}</span><span class="cdir">${esc(f.path.slice(0, -baseName(f.path).length))}</span>${tag}${counts}</summary>${note}${body}</details>`;
+    }).join("");
+  } catch (e) { if (seq === changes.seq) list.innerHTML = `<div class="empty-note">${esc(e.message)}</div>`; }
+}
+$("#changesScope").addEventListener("change", renderChanges); $("#changesRefresh").addEventListener("click", renderChanges);
+$("#changesList").addEventListener("toggle", (e) => { const d = e.target.closest?.("details.change"); if (d) d.open ? changes.open.add(d.dataset.path) : changes.open.delete(d.dataset.path); }, true);
 
 // ---------------------------------------------------------------- export as Markdown
 function chatMarkdown(chat) {
