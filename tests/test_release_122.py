@@ -134,6 +134,40 @@ class LiveLimitTests(RunTestCase):  # 1.22.1: a limit changed in Settings applie
         self.assertEqual("done", self.run_to_end(cid)["messages"][-1]["content"])
 
 
+class StalledStream:
+    """A response that sends one line, then goes silent until the socket times out."""
+    def __init__(self): self.lines = [json.dumps({"message": {"content": "par"}}).encode() + b"\n"]
+    def readline(self):
+        if self.lines: return self.lines.pop(0)
+        raise TimeoutError("timed out")
+    def close(self): pass
+    def __enter__(self): return self
+    def __exit__(self, *a): self.close()
+
+
+class StallTests(RunTestCase):  # 1.22.2: a silent model request is tried again after STALL_SECONDS, not after 10 minutes
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(runs, "RETRY_DELAYS", (0.01, 0.01)); p.start(); self.addCleanup(p.stop)
+
+    def test_the_request_uses_the_stall_timeout(self):
+        cid = self.chat(); self.script = [say("hi")]; self.run_to_end(cid)
+        self.assertEqual(runs.STALL_SECONDS, server.upstream.call_args.kwargs.get("timeout"))
+        self.assertLessEqual(runs.STALL_SECONDS, 180)
+
+    def test_no_answer_at_all_is_retried(self):
+        cid = self.chat(); self.script = [TimeoutError("timed out"), say("second try")]
+        chat = self.run_to_end(cid)
+        self.assertEqual("second try", chat["messages"][-1]["content"])
+        self.assertTrue(any(e["kind"] == "retry" and e["code"] == "stall" for e in __import__("diagnostics").events(server.data_root())))
+
+    def test_a_stream_that_goes_silent_is_restarted_clean(self):
+        cid = self.chat(); self.script = [StalledStream(), say("complete answer")]
+        chat = self.run_to_end(cid)
+        self.assertEqual("complete answer", chat["messages"][-1]["content"])  # the half-streamed "par" was dropped
+        self.assertTrue(any(e["kind"] == "retry" and e["code"] == "stall" for e in __import__("diagnostics").events(server.data_root())))
+
+
 class WorkingFilesTests(SubtaskTestCase):
     def setUp(self):
         super().setUp()

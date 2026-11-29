@@ -105,6 +105,10 @@ BALANCE_RECHECK = 60          # seconds between balance checks while paused
 STOP_GRACE = 3                # seconds after Stop before a reply that is still busy is ended anyway
 RETRY_CODES = {408, 425, 429, 500, 502, 503, 504, 529}  # Ollama errors that usually pass: the step is tried again
 RETRY_DELAYS = (3, 10, 30)    # seconds before each retry
+# A model request that sends nothing for this long is treated as stalled and tried again. Ollama Cloud's first token
+# came within 5.5 s for 99% of 5,255 requests and 51 s at most (a 1M-token uncached prompt); a stalled request used to
+# wait for the 600-second network timeout (10 minutes lost in the 1.22 comparison test).
+STALL_SECONDS = 120
 MANUAL_KEEP_TOKENS = 4_000    # "Compact" keeps about this much of the most recent conversation word for word
 IDLE_FORGET = 600             # seconds after a reply ends before the engine forgets it (and its live events)
 SESSION_FIELDS = ("title", "folders", "capabilities", "skills", "projectId", "untrusted", "webUrls")  # changed by the user, not the reply
@@ -379,6 +383,7 @@ class Run:
         self.wrapping_up = False
         self.wrap_note = WRAP_UP_NOTE  # what a wrap-up step is told (low balance, or a subtask's step limit)
         self.fail_streak = []      # the tool calls that failed in a row, most recent last (check_failures)
+        self.stalled = False       # the last model response went silent for STALL_SECONDS
         self.lock = threading.RLock()
         self.cancelled = threading.Event()
         self.status = "running"
@@ -920,7 +925,7 @@ class Run:
             body, info = self.build_request(model)
             sent_at = time.time(); self.first_token = None
             try:
-                r = srv.upstream("/api/chat", body)
+                r = srv.upstream("/api/chat", body, timeout=STALL_SECONDS)
             except urllib.error.HTTPError as e:
                 msg = srv.http_error_text(e)
                 if self.use_tools and "does not support tools" in msg.lower():
@@ -934,18 +939,23 @@ class Run:
                 self.update(idx, error=msg, _live=None, thinking=None, notice=None)
                 return
             except Exception as e:  # noqa: BLE001
-                if not self.cancelled.is_set() and self.retry_wait(idx, attempt, "Couldn't reach Ollama Cloud (%s)" % e):
+                stalled = _timed_out(e)
+                why = ("Ollama Cloud sent nothing for %d seconds" % STALL_SECONDS) if stalled else "Couldn't reach Ollama Cloud (%s)" % e
+                if not self.cancelled.is_set() and self.retry_wait(idx, attempt, why):
                     attempt += 1; self.d["retries"] += 1
-                    srv.diag("retry", model=model, code="network", attempt=attempt)
+                    srv.diag("retry", model=model, code="stall" if stalled else "network", attempt=attempt)
                     continue
                 self.update(idx, error="Could not reach Ollama Cloud: %s" % e, _live=None, thinking=None, notice=None)
                 return
+            self.stalled = False
             tool_calls, final, error, broken = self.read_stream(idx, r)
             if broken and not self.cancelled.is_set() and not tool_calls:
-                # The connection ended before the reply finished: start this step again from the beginning.
-                if self.retry_wait(idx, attempt, "The connection to Ollama ended before the reply finished", reset=True):
+                # The connection ended (or went silent) before the reply finished: start this step again from the beginning.
+                why = ("Ollama Cloud stopped sending for %d seconds" % STALL_SECONDS if self.stalled
+                       else "The connection to Ollama ended before the reply finished")
+                if self.retry_wait(idx, attempt, why, reset=True):
                     attempt += 1; self.d["retries"] += 1
-                    srv.diag("retry", model=model, code="broken", attempt=attempt)
+                    srv.diag("retry", model=model, code="stall" if self.stalled else "broken", attempt=attempt)
                     continue
                 error = "The connection to Ollama ended before the reply finished. Send a message to continue."
             break
@@ -1032,6 +1042,7 @@ class Run:
                         break
         except Exception as e:  # noqa: BLE001 - includes the read failing after Stop closed it
             if not self.cancelled.is_set():
+                self.stalled = _timed_out(e)  # nothing arrived for STALL_SECONDS
                 return tool_calls, None, None, True
         finally:
             with self.lock:
@@ -1506,13 +1517,18 @@ class Run:
                 raise srv.ToolError("Only pages on this PC (localhost) can be opened while web search is off for this chat.")
         current = url if op == "open" else srv.BROWSER.url
         external = bool(current) and not local(current)
-        if op in ("click", "type") and external and pol["mode"] != "bypass":
+        if op == "eval":
+            script = str(args.get("script") or "")
+            if not script.strip() or len(script) > 20_000:
+                raise srv.ToolError("Send a script of 1-20,000 characters.")
+            self.update(idx, display=" ".join(script.split())[:160])
+        if op in ("click", "type", "eval") and external and pol["mode"] != "bypass":
             self.ask(idx, {"title": "Let the model act on this web page?", "detail": "Page: %s\nAction: %s %s" % (current, op, json.dumps(args)[:300]),
                            "why": "It's a site on the internet. Clicking or typing there can submit forms or change things in your accounts."},
                      "The user didn't allow acting on this page.")
         if op == "screenshot" and "vision" not in (srv.model_info(self.chat["model"]).get("capabilities") or []):
             raise srv.ToolError("This model can't see images. Use browser_read for the page's text and controls.")
-        sent = {k: v for k, v in args.items() if k in ("ref", "text", "submit", "key", "new_tab", "full_page", "action", "tab", "size")}
+        sent = {k: v for k, v in args.items() if k in ("ref", "text", "submit", "key", "new_tab", "full_page", "action", "tab", "size", "script")}
         if op == "open":
             sent["url"] = url  # the checked, complete address
         result = srv.BROWSER.call(op, sent, cancelled=self.cancelled)
@@ -1535,6 +1551,10 @@ class Run:
             return "The page is now %sx%s (%s%s)." % (vp.get("width"), vp.get("height"), vp.get("name"), ", mobile" if vp.get("mobile") else "")
         if op == "console":
             return "Console messages (newest last):\n" + ("\n".join(result.get("messages") or []) or "(none)")
+        if op == "eval":
+            if result.get("error"):
+                raise srv.ToolError("The script failed on %s: %s" % (result.get("url") or "the page", result["error"]))
+            return "Result on %s:\n%s" % (result.get("url") or "the page", result.get("value", "null"))
         vp = result.get("viewport") or {}
         text = "Page: %s\nTitle: %s\nTab %s of %s, %sx%s (%s)\n" % (result.get("url", ""), result.get("title", ""), result.get("tab", 1), result.get("tabs", 1),
                                                                  vp.get("width", "?"), vp.get("height", "?"), vp.get("name", "laptop"))
@@ -2105,6 +2125,25 @@ def _norm_path(p):
 HISTORY_NOTE = re.compile(r"^\s*\[\d+ characters, sent earlier; read the file to see its current text\]\s*$")
 
 
+OUTPUT_TOOLS = {"run_command", "process_output", "read_terminal", "start_process"}
+KEEP_OUTPUT_STEPS = 3      # command output from the newest tool steps is sent in full; older output is shortened
+SHORT_OUTPUT_CHARS = 2000  # output longer than this is shortened once it is older
+OUTPUT_TAIL_CHARS = 1500   # ... to its first two lines (the command and its exit code) and its end
+
+
+def shorten_output(text):
+    """Old command output in requests (1.22.2): the command line, its exit code and the end of the output. In the 1.22
+    comparison test, npm, lint and test logs were a quarter of all input tokens, re-sent long after they mattered."""
+    if len(text) <= SHORT_OUTPUT_CHARS:
+        return text
+    lines = text.splitlines()
+    head = "\n".join(lines[:2])
+    tail = text[-OUTPUT_TAIL_CHARS:]
+    tail = tail[tail.find("\n") + 1:] if "\n" in tail else tail
+    return "%s\n[... earlier output not repeated (%d characters); run the command again if you need it]\n%s" % (
+        head, len(text) - len(head) - len(tail), tail)
+
+
 OMITTED = {"role": "omitted"}  # stands in for a message left out of requests (context_budget skips it; indexes stay put)
 
 
@@ -2126,7 +2165,8 @@ def lighten(history):
       (1.21.2), they sent writes with no content, 1,218 times in a row in one subtask;
     - bad writes (bad_write) and their results are left out once a newer step exists, so no bad call is there to copy
       (the newest step keeps them, so the model sees what failed);
-    - file reads marked stale (Run.mark_stale_reads) carry a note instead of their old content.
+    - file reads marked stale (Run.mark_stale_reads) carry a note instead of their old content;
+    - command output older than the newest KEEP_OUTPUT_STEPS tool steps is shortened (shorten_output).
     A message changes only once, as it ages, so the start of the request stays the same for Ollama's cache."""
     steps = [i for i, m in enumerate(history) if m.get("role") == "assistant" and m.get("tool_calls")]
     for i in steps[:-1]:
@@ -2149,11 +2189,21 @@ def lighten(history):
             history[i] = dict(OMITTED)
         for k in bad:
             history[results[k]] = dict(OMITTED)
+    cutoff = steps[-KEEP_OUTPUT_STEPS] if len(steps) >= KEEP_OUTPUT_STEPS else 0
+    for i in range(cutoff):
+        m = history[i]
+        if m.get("role") == "tool" and m.get("tool_name") in OUTPUT_TOOLS and len(str(m.get("content") or "")) > SHORT_OUTPUT_CHARS:
+            history[i] = dict(m, content=shorten_output(str(m["content"])))
     for i, m in enumerate(history):
         if m.get("role") == "tool" and m.get("stale"):
             history[i] = dict(m, content="[An older read of %s, left out: the file was read or changed again later in this chat.]"
                               % (m.get("display") or "this file"))
     return history
+
+
+def _timed_out(e):
+    """A network timeout, raised directly or wrapped by urllib."""
+    return isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError)
 
 
 def user_message(text, images=None, docs=None):

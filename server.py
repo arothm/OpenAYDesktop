@@ -45,7 +45,7 @@ import skills
 import web
 
 APP_NAME = "Open AY Desktop"
-APP_VERSION = "1.22.1"
+APP_VERSION = "1.22.2"
 APP_SLUG = "open-ay-desktop"
 REPOSITORY = "arothm/OpenAYDesktop"
 RELEASES_URL = "https://github.com/%s/releases/latest" % REPOSITORY
@@ -1233,6 +1233,8 @@ def tool_specs(cfg, plan=False):
         specs.append(fn("browser_click", "Click a control on the page by its ref from browser_read.", {"ref": i}, ["ref"]))
         specs.append(fn("browser_type", "Type into a field by its ref; submit=true presses Enter after.", {"ref": i, "text": s, "submit": b}, ["ref", "text"]))
         specs.append(fn("browser_console", "Recent messages and errors from the page's console.", {}, []))
+        specs.append(fn("browser_eval", "Run JavaScript in the page (an async function body); its return value comes back as JSON.",
+                        {"script": s}, ["script"]))
         if "vision" in (model_info(cfg.get("model") or "").get("capabilities") or []):
             specs.append(fn("browser_screenshot", "A screenshot of the page at its size; full_page for the whole height.", {"full_page": b}, []))
     specs.append(fn("update_tasks", "A short task list the user sees: send it all each time, each task pending, in_progress or done.",
@@ -1663,7 +1665,10 @@ def read_memory_tool(chat):
 
 def tool_system_note(fcfg, specs, where):
     """System instructions sent alongside the session's tools."""
-    note = "You may use only the tools supplied for this session. Use absolute paths and never guess file contents."
+    note = ("You may use only the tools supplied for this session. Use absolute paths and never guess file contents."
+            " Work in as few steps as you can: when you need several independent things (reading or writing several files,"
+            " independent checks), ask for all of them in the same response; they run in order. Write each new file whole,"
+            " in one write.")
     if folder_roots(fcfg):
         note += (" Shared folders: %s. File operations are limited by the saved session policy. "
                  "Deletion is recoverable app trash, not permanent deletion." % where)
@@ -1692,6 +1697,10 @@ def tool_system_note(fcfg, specs, where):
         note += ((" Each subtask may take at most %d steps (model requests) per reply: at that limit it stops and sends you a"
                   " progress report, and message_subtask (\"Continue\") lets it carry on. Size each task to fit." % limit)
                  if limit else " Subtasks have no step limit.")
+    if "browser_eval" in names:
+        note += (" To check a page you built, use browser_eval to test several things in one step (counts, totals, saved"
+                 " state, error messages) rather than one click per step, and look at it at desktop width (browser_viewport"
+                 " desktop) as well as on a phone (mobile).")
     if "ask_user" in names:
         note += " Use ask_user only for choices or facts only the user can give."
     if "save_memory" in names:

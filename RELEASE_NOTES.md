@@ -1,3 +1,24 @@
+# Open AY Desktop 1.22.2
+
+Changes from a side-by-side test against Claude on the same small build: Open AY took 153 model steps and 12.7M input tokens where Claude took 35 and 3.6M, and lost 10 minutes to one stalled request.
+
+## Fixed
+- **A stalled model request is tried again after 120 seconds**, instead of waiting for the network's 10-minute timeout. That covers a request that never answers and a response that goes silent halfway; a half-streamed answer is dropped before the retry. In 5,255 real requests the slowest first token took 51 seconds.
+
+## Changed
+- **Fewer steps.** Models are asked to do several independent things in one step (read or write several files, run independent checks) and to write each new file whole. In the test, 70% of steps made a single tool call, and every step re-sends the conversation.
+- **Old command output is shortened in requests.** After 3 more tool steps, a command's output is sent as the command, its exit code and the end of the output; the model can run it again. npm, lint and test logs were a quarter of the test's input tokens. The chat keeps the full output.
+- **Skill files are read only when a step needs them**, not every listed file at the start. The skill's own text is sent unchanged. In the test, 10 skill files read at the start were 30% of the input tokens.
+
+## Added
+- **`browser_eval`**: the model runs a short script in the browser pane's page and gets its result back, so it can check several things in one step (counts, totals, saved state, error messages) instead of one click per step. Scripts stop after 15 seconds; on sites outside this PC it asks first, like clicking, unless the chat is in Bypass. When checking a page it built, the model is also asked to look at desktop width, not only phone sizes.
+
+## Verification
+- 317 automated tests (13 new).
+- The packaged-app smoke test, now also running `browser_eval` in the off-screen browser (a value and a script error).
+
+---
+
 # Open AY Desktop 1.22.1
 
 ## Fixed

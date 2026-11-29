@@ -3,7 +3,7 @@
 A lightweight desktop chat app for **Ollama Cloud**. It runs as an **Electron** desktop app, with a local Python 3 server (standard library only) doing the work. It can also still open in an Edge or Chrome app window without Electron. There is no frontend framework or build step for the interface itself.
 
 - **Application:** Open AY Desktop
-- **Version:** 1.22.1
+- **Version:** 1.22.2
 - **Repository:** https://github.com/arothm/OpenAYDesktop
 - **Ollama connection:** direct to https://ollama.com, using an Ollama API key
 
@@ -153,7 +153,7 @@ Turn skills on for a chat in its Session settings. Enabled skills are added to t
 **Skill folders.** A skill folder has a `SKILL.md` (instructions, with `name:` and `description:` in its header) and any other files, such as reference documents and scripts.
 - **Importing:** you can pick the skill's own folder or a folder above it, such as a repository with `skills/<name>/SKILL.md`, as long as it holds one skill. `.git`, `node_modules`, caches and Office lock files are left out.
 - **Copy, not a link:** the copy keeps working if the original moves. After changing the original, click **Update from folder** in the Skills window. A `.skill` file is updated by importing it again.
-- **What the chat sees:** its `SKILL.md` instructions and a list of its other files. The model reads a file with the `read_skill_file` tool when the instructions call for it, so long reference files cost nothing until they're needed. `read_skill_file` reads only the chat's enabled skill folders, and it works in plan mode. If `SKILL.md` is too long to send every time, the model gets the description and reads the instructions first.
+- **What the chat sees:** its `SKILL.md` instructions and a list of its other files. The model reads a file with the `read_skill_file` tool only when the current step needs it (not every listed file at the start), so long reference files cost nothing until they're needed. The skill's own text is sent unchanged. `read_skill_file` reads only the chat's enabled skill folders, and it works in plan mode. If `SKILL.md` is too long to send every time, the model gets the description and reads the instructions first.
 - **Placeholders:** `<skill-dir>` and `{baseDir}` in `SKILL.md` are replaced with the skill's folder.
 - **Scripts:** these run only through **Run commands**, under the usual rules. The model runs the script by its full path from a shared folder, and anything not on your allowed list needs your approval.
 
@@ -190,6 +190,7 @@ The app has its own browser: tabs that run off-screen in the desktop app, so the
 
 With **Browser pane tools** on (Settings > Session defaults, on by default), main chats use the same tabs to check what they build:
 - `browser_open` (optionally in a new tab), `browser_read` (the page's text and numbered controls), `browser_click`, `browser_type`, `browser_console` (the page's console messages and errors);
+- `browser_eval`: runs a short script in the page and returns its result, so the model can check several things in one step (counts, totals, saved state) instead of one click per step. Scripts stop after 15 seconds. On sites outside this PC it asks first, like clicking, unless the chat is in Bypass. When the model checks a page it built, it's asked to look at desktop width as well as on a phone;
 - `browser_tabs`: list the tabs, switch to one or close it;
 - `browser_viewport`: the page size, `desktop` (1920×1080), `laptop` (1366×768, the default), `tablet` (820×1180) or `mobile` (390×844, with a phone's screen and user agent), or any `WIDTHxHEIGHT`;
 - `browser_screenshot` for models that can see images, at the page's size, or the whole page height with `full_page` (up to 8,000 pixels). A 1080p screenshot shows the page as a 1920×1080 desktop screen would. Screenshots also show in the chat, captioned with the page and its size; click one to see it full size.
@@ -293,7 +294,9 @@ Before each request the server fits the conversation into the **context budget**
 - Tool results from earlier turns are shortened, and the model can call the tool again.
 - Past the budget, the older turns are replaced by a summary the chat's model writes, kept until the next one. Your own earlier messages stay next to it, shortened and in order, so details you gave aren't lost. A "View summary" divider shows where it starts. If a summary can't be made, the oldest turns are left out instead.
 - A file is read up to 800 lines (about 28,000 characters) at a time, with a note saying where to continue. A single very long line (minified code, a one-line JSON file) is cut at that length.
-- **Lighter history.** The chat keeps everything, but requests leave out what the model no longer needs: the text of write and edit calls older than the last 3 tool steps (it's in the file, which the model can read again; it's removed outright, because models copied a placeholder note into new writes in 1.17.1–1.21.1, and such a write is now refused), and older reads of a file that was read or changed again later. Stale reads are left out in batches of at least 20,000 tokens, so the start of the request changes rarely and Ollama's cache keeps working.
+- **Lighter history.** The chat keeps everything, but requests leave out what the model no longer needs. Older reads of a file that was read or changed again later are left out, in batches of at least 20,000 tokens, so the start of the request changes rarely and Ollama's cache keeps working. Command output older than the last 3 tool steps is shortened to the command, its exit code and the end of the output; the model can run it again. Write and edit calls are always sent whole: when their text was shortened (1.17.1–1.21.2), models copied the shortened form into new writes. Writes that failed for that reason are left out of later requests.
+- **Few steps.** Every step re-sends the conversation, so models are asked to do several independent things in one step (read or write several files, run independent checks) and to write each new file whole. In a test build, 70% of steps had made a single tool call.
+- **Stalled requests.** A model request that sends nothing for 120 seconds is tried again (up to 3 times), instead of waiting for the network's 10-minute timeout.
 - **At most 25 tool calls run per step.** A model that asks for more in one response (a runaway loop) gets the first 25 and a note asking for the rest in its next step.
 - **Whole-repository diffs** longer than about 12,000 characters come back as a per-file summary; the model asks for the files it needs.
 - **Compact** (under the message box) summarizes the older part of the chat now, keeping the latest messages word for word, so the next requests are smaller.

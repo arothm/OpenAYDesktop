@@ -524,8 +524,10 @@ def _folder_block(root, s, can_read, can_run, room):
     if files:
         head.append("Its other files: %s." % listed)
     if can_read:
-        head.append('Read them with read_skill_file (skill "%s") when the instructions call for them; they are not loaded '
-                    "until you do, and they aren't in the shared folders, so the folder tools can't reach them." % s["id"])
+        head.append('Read them with read_skill_file (skill "%s") only when the current step needs one: not all at the '
+                    "start, even if the instructions list several, and read one again later if a later step needs it. They "
+                    "aren't loaded until you read them, and they aren't in the shared folders, so the folder tools can't "
+                    "reach them." % s["id"])
     if can_run:
         head.append("To run one of its scripts, use run_command with the script's absolute path (in double quotes if it "
                     "has spaces) from a shared folder; the user's command rules apply.")

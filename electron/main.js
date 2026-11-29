@@ -480,6 +480,7 @@ async function capture(t, fullPage) {
 }
 
 // The models' commands (from the app's server) and the panel's own actions
+const EVAL_ERROR = "__OAY_EVAL_ERROR__";  // marks a browser_eval script that threw
 async function browserExec(op, args) {
   args = args || {};
   const ref = (r) => `document.querySelector('[data-oay-ref="${Number(r) || 0}"]')`;
@@ -518,6 +519,18 @@ async function browserExec(op, args) {
     return { url: wc.getURL(), image: img.toJPEG(72).toString("base64"), width: size.width, height: size.height, viewport: t.viewport };
   } else if (op === "console") {
     return { url: wc.getURL(), messages: t.logs.slice(-40) };
+  } else if (op === "eval") {  // browser_eval: an async function body; its return value comes back as JSON
+    const script = String(args.script || "");
+    const wrapped = `(async () => {\n${script}\n})().then((v) => { try { return JSON.stringify(v === undefined ? null : v); } catch { return String(v); } },
+      (e) => "${EVAL_ERROR}" + String((e && e.stack) || e))`;
+    let out;
+    try {
+      out = await Promise.race([wc.executeJavaScript(wrapped, true),
+        new Promise((resolve) => setTimeout(() => resolve(EVAL_ERROR + "The script was still running after 15 seconds."), 15000))]);
+    } catch (e) { out = EVAL_ERROR + (e.message || String(e)); }
+    await settle(wc, 200);
+    if (typeof out === "string" && out.startsWith(EVAL_ERROR)) return { url: wc.getURL(), error: out.slice(EVAL_ERROR.length, EVAL_ERROR.length + 2000) };
+    return { url: wc.getURL(), value: String(out ?? "null").slice(0, 8000) };
   } else if (op !== "read") throw new Error("Unknown browser command.");
   sendState();
   const snap = await wc.executeJavaScript(SNAPSHOT);
@@ -622,7 +635,10 @@ async function smokeReport() {
     let blocked = ""; try { await browserExec("open", { url: "file:///C:/Windows/win.ini" }); } catch { blocked = "refused"; }
     win.hide(); await new Promise((r) => setTimeout(r, 300));
     const hidden = await browserExec("screenshot", { full_page: true });
-    browserCheck = { url: opened.url, title: opened.title, shot: [shot.width, shot.height], hiddenShot: [hidden.width, hidden.height], jpegBytes: shot.image.length, file: blocked };
+    const evaluated = await browserExec("eval", { script: "await new Promise((r) => setTimeout(r, 50)); return { title: document.title, width: innerWidth };" });
+    const thrown = await browserExec("eval", { script: "return missingThing.value;" });
+    browserCheck = { url: opened.url, title: opened.title, shot: [shot.width, shot.height], hiddenShot: [hidden.width, hidden.height], jpegBytes: shot.image.length, file: blocked,
+      eval: evaluated.value, evalError: (thrown.error || "").split("\n")[0] };
   } catch (e) { browserCheck = { error: String(e.message || e) }; }
   process.stdout.write(`SMOKE ${JSON.stringify({ origin, ownServer: Boolean(server), python: pythonUsed, page: JSON.parse(page), server: apiInfo, browser: browserCheck })}\n`);
   quit();
