@@ -3,7 +3,7 @@
 A lightweight desktop chat app for **Ollama Cloud**. It runs as an **Electron** desktop app, with a local Python 3 server (standard library only) doing the work. It can also still open in an Edge or Chrome app window without Electron. There is no frontend framework or build step for the interface itself.
 
 - **Application:** Open AY Desktop
-- **Version:** 1.22.0
+- **Version:** 1.22.1
 - **Repository:** https://github.com/arothm/OpenAYDesktop
 - **Ollama connection:** direct to https://ollama.com, using an Ollama API key
 
@@ -54,7 +54,7 @@ The Settings dialog contains only:
 3. **Limits**:
    - **Tokens per day** and **Tokens per chat** count tokens sent and generated, as Ollama reports them; 0 turns a limit off. When a limit is reached, replies stop with a message until you raise the limit.
    - **Replies at the same time** (default 4) caps how many replies, subtasks included, can run at once.
-   - **Steps per reply** (default 100; 0 = no limit) is how many requests to the model one reply can make, set separately for main chats and subtasks (subtasks use the main chats' limit until you set theirs). A reply that reaches it pauses with a **Continue** button; a subtask first writes a progress report for its parent.
+   - **Steps per reply** (default 100; 0 = no limit) is how many requests to the model one reply can make, set separately for main chats and subtasks (subtasks use the main chats' limit until you set theirs). A change applies to replies already running, from their next step. A reply that reaches it pauses with a **Continue** button; a subtask first writes a progress report for its parent.
 
    - **Allowed commands**: see *Running commands* below.
    - **Pause at balance ($)** (default 1, 0 = off): see *Balance guard* below.

@@ -49,7 +49,6 @@ does afterwards is ignored.
 
 import collections
 import copy
-import itertools
 import json
 import re
 import os
@@ -626,8 +625,7 @@ class Run:
             if self.compact_only:
                 self.manual_compact()
                 return
-            limit = srv.step_limit(bool(self.chat.get("parentId")))
-            for step in (range(limit) if limit else itertools.count()):
+            for step in self.step_numbers(bool(self.chat.get("parentId"))):
                 if self.engine.restarting:  # the app is restarting for an update: stop here, continue after it
                     self.paused_for_update = True
                     self.add({"role": "assistant", "content": "", "model": self.chat["model"], "error": UPDATE_PAUSE, "updatePause": True})
@@ -683,10 +681,10 @@ class Run:
             else:
                 parent = self.parent
                 if parent is not None and parent.alive and not parent.finishing and not self.cancelled.is_set():
-                    self.wrap_up(STEP_REPORT_NOTE % limit, report=True)  # the main chat gets a progress report
+                    self.wrap_up(STEP_REPORT_NOTE % self.steps_taken, report=True)  # the main chat gets a progress report
                 self.add({"role": "assistant", "content": "", "model": self.chat["model"],
                           "error": "Paused after %d steps, the limit for one reply (Settings > Usage & limits). "
-                                   "Continue to carry on where it stopped." % limit, "stepLimit": True})
+                                   "Continue to carry on where it stopped." % self.steps_taken, "stepLimit": True})
         except Exception as e:  # noqa: BLE001 - never leave a run stuck in "running"
             srv.diag("error", where="reply", type=type(e).__name__)
             self.add({"role": "assistant", "content": "", "model": self.chat.get("model", ""), "error": "Unexpected error: %s" % e})
@@ -1117,6 +1115,17 @@ class Run:
                       "Continue the work from where you stopped." % minimum})
         self.set_status("running")
         return True
+
+    def step_numbers(self, child):
+        """0, 1, 2, ... until the step limit. The limit is read before every step, so a change in Settings applies to
+        replies already running (1.22.0 read it once, when the reply started)."""
+        step = self.steps_taken = 0
+        while True:
+            limit = self.srv.step_limit(child)
+            if limit and step >= limit:
+                return
+            yield step
+            step = self.steps_taken = step + 1
 
     def wrap_up(self, note=None, report=False):
         """One last step without tools: a summary before a low-balance pause, or a subtask's progress report at its step limit."""

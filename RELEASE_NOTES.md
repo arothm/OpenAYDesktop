@@ -1,3 +1,14 @@
+# Open AY Desktop 1.22.1
+
+## Fixed
+- **A step limit changed in Settings now applies to replies that are already running**, from their next step. Before, a reply read the limit once when it started, so a main chat could still pause at an old limit after you had set it to 0. Lowering it stops a running reply at its next step (a subtask still writes its progress report first), and the pause message says how many steps the reply took.
+
+## Verification
+- 304 automated tests (2 new).
+- The packaged-app smoke test.
+
+---
+
 # Open AY Desktop 1.22.0
 
 ## Fixed

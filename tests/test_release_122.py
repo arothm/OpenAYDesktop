@@ -111,6 +111,29 @@ class StepLimitTests(SubtaskTestCase):
         self.assertNotIn("tools", wrap)
 
 
+class LiveLimitTests(RunTestCase):  # 1.22.1: a limit changed in Settings applies to a reply that is already running
+    def test_a_new_limit_applies_at_the_next_step(self):
+        cfg = {"apiKey": "k", "maxSteps": 0}; server.load_config.return_value = cfg
+        first = call("list_directory", path=str(self.shared)); read = first.readline
+        def readline():  # the user saves a limit of 2 while the first step is streaming
+            cfg["maxSteps"] = 2; return read()
+        first.readline = readline
+        cid = self.chat()
+        self.script = [first] + [call("list_directory", path=str(self.shared)) for _ in range(4)] + [say("never")]
+        chat = self.run_to_end(cid)
+        self.assertTrue(chat["messages"][-1].get("stepLimit")); self.assertIn("Paused after 2 steps", chat["messages"][-1]["error"])
+        self.assertEqual(2, sum(1 for m in chat["messages"] if m.get("role") == "tool"))
+
+    def test_raising_it_lets_a_running_reply_go_on(self):
+        cfg = {"apiKey": "k", "maxSteps": 1}; server.load_config.return_value = cfg
+        first = call("list_directory", path=str(self.shared)); read = first.readline
+        def readline():
+            cfg["maxSteps"] = 0; return read()
+        first.readline = readline
+        cid = self.chat(); self.script = [first, call("list_directory", path=str(self.shared)), say("done")]
+        self.assertEqual("done", self.run_to_end(cid)["messages"][-1]["content"])
+
+
 class WorkingFilesTests(SubtaskTestCase):
     def setUp(self):
         super().setUp()
