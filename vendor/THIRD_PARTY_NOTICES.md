@@ -25,8 +25,8 @@ The following unmodified minified distributions are bundled with Open AY Desktop
 - License: MIT. See `LICENSES/xterm.txt` (the fit addon is by the same authors under the same license).
 - Used by the Terminal tab (`terminal.html`).
 
-## Tajawal (font), via Fontsource 5.3.0
-- Project: https://fonts.google.com/specimen/Tajawal (packaged by https://fontsource.org)
-- Copyright Google Inc., as stated in the upstream license file.
-- License: SIL Open Font License 1.1. See `LICENSES/tajawal-ofl.txt`.
-- The Arabic and Latin WOFF2 files for weights 400, 500, 700 and 800 are bundled unmodified.
+## Rubik (font), via Fontsource 5.3.0
+- Project: https://fonts.google.com/specimen/Rubik and https://github.com/googlefonts/rubik (packaged by https://fontsource.org)
+- Copyright 2015 The Rubik Project Authors.
+- License: SIL Open Font License 1.1. See `LICENSES/rubik-ofl.txt`.
+- The Arabic, Latin and Latin Extended WOFF2 files for weights 400, 500, 600 and 700 are bundled unmodified.

@@ -1,5 +1,6 @@
 """1.22.3: from the social app test. A reply's instruction text stays the same for its whole run (Ollama's cache),
-browser_eval reports a page reload instead of failing, skill files are listed with their titles, and the Tajawal font.
+browser_eval reports a page reload instead of failing, and skill files are listed with their titles. (1.22.3's
+Tajawal font was replaced by Rubik in 1.22.4: see test_release_1224.)
 
 Run with:  python -m unittest discover -s tests -v
 """
@@ -96,26 +97,6 @@ class SkillTitleTests(unittest.TestCase):
         files = skills.package_files(str(self.root))
         self.assertEqual([{"path": "references/git.md", "size": os.path.getsize(p), "title": "Git"}], files)
 
-
-class FontTests(unittest.TestCase):
-    NAMES = ["tajawal-%s-%d-normal.woff2" % (s, w) for w in (400, 500, 700, 800) for s in ("arabic", "latin")]
-
-    def test_everything_uses_tajawal_except_code(self):
-        css = (ROOT / "styles.css").read_text(encoding="utf-8")
-        self.assertEqual(8, css.count('font-family: "Tajawal"'))
-        self.assertIn('--font: "Tajawal",', css); self.assertIn('--font-display: "Tajawal",', css)
-        self.assertNotIn("Tajawal", css.split("--mono:")[1].split(";")[0])  # code, paths and the terminal stay monospaced
-        self.assertNotIn("fonts.googleapis", css)  # served by the app itself: works offline, and the CSP allows only 'self'
-
-    def test_the_files_are_bundled_served_and_licensed(self):
-        for name in self.NAMES:
-            self.assertIn(name, server.VENDOR_FILES); self.assertEqual("font/woff2", server.VENDOR_FILES[name]["type"])
-            data = (ROOT / "vendor" / name).read_bytes(); self.assertTrue(data.startswith(b"wOF2")); self.assertLess(len(data), 50_000)
-            self.assertIn(name, (ROOT / "vendor" / "README.md").read_text(encoding="utf-8"))
-        data, kind = server.vendor_file("tajawal-latin-400-normal.woff2"); self.assertEqual("font/woff2", kind); self.assertTrue(data.startswith(b"wOF2"))
-        self.assertIn("SIL OPEN FONT LICENSE", (ROOT / "vendor" / "LICENSES" / "tajawal-ofl.txt").read_text(encoding="utf-8"))
-        self.assertIn("Tajawal", (ROOT / "vendor" / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8"))
-        self.assertIn('"vendor/**"', (ROOT / "package.json").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

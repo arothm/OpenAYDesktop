@@ -1,3 +1,15 @@
+# Open AY Desktop 1.22.4
+
+## Changed
+- **The app's font is now Rubik**, replacing Tajawal: rounder, clearer letters, with Arabic, Latin and accented Latin letters, in weights 400 to 700. Rubik has a true semi-bold (600), which the app uses for headings, labels and buttons, so they no longer fall back to bold. Code, file paths and the terminal keep their monospaced font. The font ships with the app (SIL Open Font License 1.1), so it works offline.
+
+## Verification
+- 326 automated tests.
+- A live check of the window: Rubik loaded for Arabic, Latin and accented text, and code still monospaced.
+- The packaged-app smoke test.
+
+---
+
 # Open AY Desktop 1.22.3
 
 Changes from a side-by-side test against Claude building the same small social media app.

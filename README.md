@@ -3,7 +3,7 @@
 A lightweight desktop chat app for **Ollama Cloud**. It runs as an **Electron** desktop app, with a local Python 3 server (standard library only) doing the work. It can also still open in an Edge or Chrome app window without Electron. There is no frontend framework or build step for the interface itself.
 
 - **Application:** Open AY Desktop
-- **Version:** 1.22.3
+- **Version:** 1.22.4
 - **Repository:** https://github.com/arothm/OpenAYDesktop
 - **Ollama connection:** direct to https://ollama.com, using an Ollama API key
 
@@ -358,7 +358,7 @@ Rename a chat by double-clicking its name at the top left or in the sidebar, fro
 - An unexpected server error returns a readable error instead of dropping the connection.
 
 ## Local interface libraries
-The browser loads Marked, DOMPurify, Highlight.js, and both syntax themes from this app's own `/vendor/` routes, not from CDN script tags. The server permits only fixed, versioned assets: Marked 12.0.2, DOMPurify 3.1.6, Highlight.js 11.9.0 and its two themes, xterm.js for the terminal, and the Tajawal font. The whole interface uses Tajawal (Arabic and Latin, SIL Open Font License), except code, paths and the terminal, which keep a monospaced font; it ships with the app, so it works offline.
+The browser loads Marked, DOMPurify, Highlight.js, and both syntax themes from this app's own `/vendor/` routes, not from CDN script tags. The server permits only fixed, versioned assets: Marked 12.0.2, DOMPurify 3.1.6, Highlight.js 11.9.0 and its two themes, xterm.js for the terminal, and the Rubik font. The whole interface uses Rubik (Arabic, Latin and Latin Extended, SIL Open Font License), except code, paths and the terminal, which keep a monospaced font; it ships with the app, so it works offline.
 
 On the first request for each asset, the server downloads its fixed HTTPS URL into `vendor/`. After all five have been cached successfully, the complete interface works offline without contacting cdnjs. If a first download fails, plain-text Markdown fallback remains available. See `vendor/README.md` for upstream source URLs and licensing information.
 
