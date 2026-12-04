@@ -14,6 +14,14 @@ Each asset is downloaded once from its exact pinned HTTPS URL and cached beside 
 | `xterm.js` | xterm.js 5.3.0 | https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js |
 | `xterm.css` | xterm.js 5.3.0 | https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css |
 | `xterm-addon-fit.js` | xterm-addon-fit 0.8.0 | https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js |
+| `tajawal-arabic-400-normal.woff2` | Tajawal (Fontsource 5.3.0) | https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-arabic-400-normal.woff2 |
+| `tajawal-latin-400-normal.woff2` | Tajawal (Fontsource 5.3.0) | https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-latin-400-normal.woff2 |
+| `tajawal-arabic-500-normal.woff2` | Tajawal (Fontsource 5.3.0) | https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-arabic-500-normal.woff2 |
+| `tajawal-latin-500-normal.woff2` | Tajawal (Fontsource 5.3.0) | https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-latin-500-normal.woff2 |
+| `tajawal-arabic-700-normal.woff2` | Tajawal (Fontsource 5.3.0) | https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-arabic-700-normal.woff2 |
+| `tajawal-latin-700-normal.woff2` | Tajawal (Fontsource 5.3.0) | https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-latin-700-normal.woff2 |
+| `tajawal-arabic-800-normal.woff2` | Tajawal (Fontsource 5.3.0) | https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-arabic-800-normal.woff2 |
+| `tajawal-latin-800-normal.woff2` | Tajawal (Fontsource 5.3.0) | https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-latin-800-normal.woff2 |
 
 Upstream projects and licenses:
 
@@ -21,5 +29,6 @@ Upstream projects and licenses:
 - DOMPurify: https://github.com/cure53/DOMPurify — Apache-2.0 OR MPL-2.0
 - Highlight.js: https://github.com/highlightjs/highlight.js — BSD-3-Clause
 - xterm.js (cdnjs has no 5.x build, so it comes from jsDelivr's npm mirror): https://github.com/xtermjs/xterm.js — MIT
+- Tajawal, the app's font (Arabic and Latin, weights 400, 500, 700 and 800, from Fontsource's npm package): https://fonts.google.com/specimen/Tajawal — SIL Open Font License 1.1
 
 The first successful download still requires internet access and trust in the pinned upstream asset. For a redistributable, offline-from-first-launch package, download these exact files during packaging, verify their hashes, add their license notices, and ship the populated directory.

@@ -1,3 +1,13 @@
+/* Tajawal (SIL Open Font License 1.1; Arabic and Latin), served by the app from vendor/: see vendor/README.md.
+   Everything uses it except code, paths and the terminal, which keep a monospaced font so columns line up. */
+@font-face { font-family: "Tajawal"; font-style: normal; font-weight: 400; font-display: swap; src: url("/vendor/tajawal-arabic-400-normal.woff2") format("woff2"); unicode-range: U+0600-06FF,U+0750-077F,U+0870-088E,U+0890-0891,U+0897-08E1,U+08E3-08FF,U+200C-200E,U+2010-2011,U+204F,U+2E41,U+FB50-FDFF,U+FE70-FE74,U+FE76-FEFC,U+102E0-102FB,U+10E60-10E7E,U+10EC2-10EC4,U+10EFC-10EFF,U+1EE00-1EEFF; }
+@font-face { font-family: "Tajawal"; font-style: normal; font-weight: 400; font-display: swap; src: url("/vendor/tajawal-latin-400-normal.woff2") format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+@font-face { font-family: "Tajawal"; font-style: normal; font-weight: 500; font-display: swap; src: url("/vendor/tajawal-arabic-500-normal.woff2") format("woff2"); unicode-range: U+0600-06FF,U+0750-077F,U+0870-088E,U+0890-0891,U+0897-08E1,U+08E3-08FF,U+200C-200E,U+2010-2011,U+204F,U+2E41,U+FB50-FDFF,U+FE70-FE74,U+FE76-FEFC,U+102E0-102FB,U+10E60-10E7E,U+10EC2-10EC4,U+10EFC-10EFF,U+1EE00-1EEFF; }
+@font-face { font-family: "Tajawal"; font-style: normal; font-weight: 500; font-display: swap; src: url("/vendor/tajawal-latin-500-normal.woff2") format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+@font-face { font-family: "Tajawal"; font-style: normal; font-weight: 700; font-display: swap; src: url("/vendor/tajawal-arabic-700-normal.woff2") format("woff2"); unicode-range: U+0600-06FF,U+0750-077F,U+0870-088E,U+0890-0891,U+0897-08E1,U+08E3-08FF,U+200C-200E,U+2010-2011,U+204F,U+2E41,U+FB50-FDFF,U+FE70-FE74,U+FE76-FEFC,U+102E0-102FB,U+10E60-10E7E,U+10EC2-10EC4,U+10EFC-10EFF,U+1EE00-1EEFF; }
+@font-face { font-family: "Tajawal"; font-style: normal; font-weight: 700; font-display: swap; src: url("/vendor/tajawal-latin-700-normal.woff2") format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+@font-face { font-family: "Tajawal"; font-style: normal; font-weight: 800; font-display: swap; src: url("/vendor/tajawal-arabic-800-normal.woff2") format("woff2"); unicode-range: U+0600-06FF,U+0750-077F,U+0870-088E,U+0890-0891,U+0897-08E1,U+08E3-08FF,U+200C-200E,U+2010-2011,U+204F,U+2E41,U+FB50-FDFF,U+FE70-FE74,U+FE76-FEFC,U+102E0-102FB,U+10E60-10E7E,U+10EC2-10EC4,U+10EFC-10EFF,U+1EE00-1EEFF; }
+@font-face { font-family: "Tajawal"; font-style: normal; font-weight: 800; font-display: swap; src: url("/vendor/tajawal-latin-800-normal.woff2") format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
 /* Open AY Desktop · Graphite. Dark first; light follows the Windows setting.
    The page's CSP blocks inline style attributes, so every look lives here as a class. */
 :root {
@@ -13,8 +23,8 @@
   --add-bg: rgba(94,212,154,.10); --add-fg: #8FE3B9; --del-bg: rgba(244,124,127,.10); --del-fg: #F7A3A5; --hunk-bg: rgba(139,156,255,.07);
   --scrim: rgba(6,7,9,.6); --toast-bg: #F2F3F5; --toast-fg: #15161A;
   --sh-float: 0 18px 40px -20px rgba(0,0,0,.6); --sh-dlg: 0 40px 80px -24px rgba(0,0,0,.85); --sh-menu: 0 22px 48px -18px rgba(0,0,0,.75);
-  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font: "Tajawal", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Tajawal", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
   --ease-enter: cubic-bezier(.2,.9,.25,1.1); --ease-layout: cubic-bezier(.2,.8,.2,1);
   color-scheme: dark;

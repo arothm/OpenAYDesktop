@@ -527,7 +527,15 @@ async function browserExec(op, args) {
     try {
       out = await Promise.race([wc.executeJavaScript(wrapped, true),
         new Promise((resolve) => setTimeout(() => resolve(EVAL_ERROR + "The script was still running after 15 seconds."), 15000))]);
-    } catch (e) { out = EVAL_ERROR + (e.message || String(e)); }
+    } catch (e) {
+      // The script reloaded the page or followed a link (a common check: "is it still there after a reload?"): the old
+      // page's frame is gone, so its return value is lost. Wait for the new page and say so instead of failing.
+      if (/WebFrame was removed|frame was detached|Execution context was destroyed|Render frame was disposed|navigat/i.test(e.message || "")) {
+        await settle(wc, 600);
+        return { url: wc.getURL(), value: null, reloaded: true };
+      }
+      out = EVAL_ERROR + (e.message || String(e));
+    }
     await settle(wc, 200);
     if (typeof out === "string" && out.startsWith(EVAL_ERROR)) return { url: wc.getURL(), error: out.slice(EVAL_ERROR.length, EVAL_ERROR.length + 2000) };
     return { url: wc.getURL(), value: String(out ?? "null").slice(0, 8000) };
@@ -637,8 +645,9 @@ async function smokeReport() {
     const hidden = await browserExec("screenshot", { full_page: true });
     const evaluated = await browserExec("eval", { script: "await new Promise((r) => setTimeout(r, 50)); return { title: document.title, width: innerWidth };" });
     const thrown = await browserExec("eval", { script: "return missingThing.value;" });
+    const reloaded = await browserExec("eval", { script: "location.reload(); await new Promise((r) => setTimeout(r, 3000)); return 1;" });
     browserCheck = { url: opened.url, title: opened.title, shot: [shot.width, shot.height], hiddenShot: [hidden.width, hidden.height], jpegBytes: shot.image.length, file: blocked,
-      eval: evaluated.value, evalError: (thrown.error || "").split("\n")[0] };
+      eval: evaluated.value, evalError: (thrown.error || "").split("\n")[0], evalReload: Boolean(reloaded.reloaded) };
   } catch (e) { browserCheck = { error: String(e.message || e) }; }
   process.stdout.write(`SMOKE ${JSON.stringify({ origin, ownServer: Boolean(server), python: pythonUsed, page: JSON.parse(page), server: apiInfo, browser: browserCheck })}\n`);
   quit();

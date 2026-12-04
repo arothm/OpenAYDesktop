@@ -45,7 +45,7 @@ import skills
 import web
 
 APP_NAME = "Open AY Desktop"
-APP_VERSION = "1.22.2"
+APP_VERSION = "1.22.3"
 APP_SLUG = "open-ay-desktop"
 REPOSITORY = "arothm/OpenAYDesktop"
 RELEASES_URL = "https://github.com/%s/releases/latest" % REPOSITORY
@@ -87,6 +87,15 @@ VENDOR_FILES = {
     "highlight.min.js": {"url": "https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js", "type": "application/javascript; charset=utf-8"},
     "github-dark.min.css": {"url": "https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css", "type": "text/css; charset=utf-8"},
     "github.min.css": {"url": "https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css", "type": "text/css; charset=utf-8"},
+    # Tajawal, the app's font (Fontsource 5.3.0; SIL Open Font License 1.1; see vendor/THIRD_PARTY_NOTICES.md)
+    "tajawal-arabic-400-normal.woff2": {"url": "https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-arabic-400-normal.woff2", "type": "font/woff2"},
+    "tajawal-latin-400-normal.woff2": {"url": "https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-latin-400-normal.woff2", "type": "font/woff2"},
+    "tajawal-arabic-500-normal.woff2": {"url": "https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-arabic-500-normal.woff2", "type": "font/woff2"},
+    "tajawal-latin-500-normal.woff2": {"url": "https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-latin-500-normal.woff2", "type": "font/woff2"},
+    "tajawal-arabic-700-normal.woff2": {"url": "https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-arabic-700-normal.woff2", "type": "font/woff2"},
+    "tajawal-latin-700-normal.woff2": {"url": "https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-latin-700-normal.woff2", "type": "font/woff2"},
+    "tajawal-arabic-800-normal.woff2": {"url": "https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-arabic-800-normal.woff2", "type": "font/woff2"},
+    "tajawal-latin-800-normal.woff2": {"url": "https://cdn.jsdelivr.net/npm/@fontsource/tajawal@5.3.0/files/tajawal-latin-800-normal.woff2", "type": "font/woff2"},
 }
 LOCAL_FILES = {"/terminal.js": ("terminal.js", "application/javascript; charset=utf-8"),
                "/app.js": ("app.js", "application/javascript; charset=utf-8"), "/features.js": ("features.js", "application/javascript; charset=utf-8"),

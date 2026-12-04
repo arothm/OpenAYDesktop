@@ -1,3 +1,22 @@
+# Open AY Desktop 1.22.3
+
+Changes from a side-by-side test against Claude building the same small social media app.
+
+## Changed
+- **The app uses the Tajawal font** throughout, for Arabic and Latin text (weights 400 to 800). Code, file paths and the terminal keep a monospaced font so columns line up. The font ships with the app (SIL Open Font License 1.1), so it works offline.
+- **Project instructions and the plan and progress files stay the same for the whole of a reply.** When the model wrote `AGENTS.md` or updated `progress.md` mid-reply, the start of every later request changed, and Ollama had to read the whole conversation again at the full, uncached price: three times in a 75-step test, more than half of all uncached input. Now a reply keeps the version it started with (the model knows what it wrote), and the next reply and any subtask started later read the files as they are.
+- **Skill files are listed with their titles** (their first heading or line), so the model can tell which ones a step needs without opening them. In the test it opened a React guide for a project without React. The skill's own text is unchanged.
+
+## Fixed
+- **`browser_eval` no longer fails when the page reloads during a script.** Checking that data survives a reload is a common test, and it used to end with "WebFrame was removed". Now the app waits for the new page and tells the model the page reloaded, so it checks it with its next script.
+
+## Verification
+- 326 automated tests (9 new).
+- A live check of the window: Tajawal loaded for Latin and Arabic text, code still monospaced.
+- The packaged-app smoke test, which now also runs a script that reloads the page.
+
+---
+
 # Open AY Desktop 1.22.2
 
 Changes from a side-by-side test against Claude on the same small build: Open AY took 153 model steps and 12.7M input tokens where Claude took 35 and 3.6M, and lost 10 minutes to one stalled request.

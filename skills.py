@@ -134,8 +134,43 @@ def _source(root, skill_id):
         return {}
 
 
+TITLE_CHARS = 90           # a listed skill file's title (its first heading or line)
+TITLED = {".md", ".markdown", ".txt", ".rst"}
+
+
+def file_title(full):
+    """A text file's first Markdown heading, or its first non-empty line, shortened; "" for other files. Front matter
+    (--- ... ---) is skipped, and a "title:" or "description:" in it is used when there is no heading."""
+    if os.path.splitext(full)[1].lower() not in TITLED:
+        return ""
+    try:
+        with open(full, encoding="utf-8", errors="replace") as f:
+            lines = [f.readline() for _ in range(40)]
+    except OSError:
+        return ""
+    meta, i = "", 0
+    if lines and lines[0].strip() == "---":
+        for i in range(1, len(lines)):
+            line = lines[i].strip()
+            if line == "---":
+                break
+            if not meta and line.lower().startswith(("title:", "description:")):
+                meta = line.split(":", 1)[1].strip().strip("'\"")
+        i += 1
+    first = ""
+    for line in lines[i:]:
+        line = line.strip()
+        if line.startswith("#"):
+            first = line.lstrip("#").strip(); break
+        if line and not first:
+            first = line
+    title = " ".join((first if first and (lines[i:] and any(l.strip().startswith("#") for l in lines[i:])) else meta or first).split())
+    return title if len(title) <= TITLE_CHARS else title[:TITLE_CHARS - 1].rstrip() + "…"
+
+
 def package_files(folder):
-    """The skill folder's files other than SKILL.md: [{"path": "references/a.md", "size": n}], sorted."""
+    """The skill folder's files other than SKILL.md: [{"path": "references/a.md", "size": n, "title": t}], sorted. The
+    title (file_title) lets the model pick the files a step needs without opening them."""
     out = []
     for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not os.path.islink(os.path.join(dirpath, d)))
@@ -144,7 +179,7 @@ def package_files(folder):
             rel = os.path.relpath(full, folder).replace("\\", "/")
             if rel in (SKILL_FILE, SOURCE_FILE) or os.path.islink(full):
                 continue
-            try: out.append({"path": rel, "size": os.path.getsize(full)})
+            try: out.append({"path": rel, "size": os.path.getsize(full), "title": file_title(full)})
             except OSError: continue
     return out
 
@@ -517,7 +552,8 @@ def _folder_block(root, s, can_read, can_run, room):
     for ph in PLACEHOLDERS:
         body = body.replace(ph, folder)
     files = s["files"]
-    listed = ", ".join("%s (%s)" % (f["path"], _size(f["size"])) for f in files[:MAX_LISTED_FILES])
+    listed = "; ".join("%s (%s%s)" % (f["path"], _size(f["size"]), (": " + f["title"]) if f.get("title") else "")
+                       for f in files[:MAX_LISTED_FILES])
     if len(files) > MAX_LISTED_FILES:
         listed += ", and %d more" % (len(files) - MAX_LISTED_FILES)
     head = ["This skill is a folder: %s. Paths in its instructions are relative to that folder." % folder]

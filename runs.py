@@ -384,6 +384,7 @@ class Run:
         self.wrap_note = WRAP_UP_NOTE  # what a wrap-up step is told (low balance, or a subtask's step limit)
         self.fail_streak = []      # the tool calls that failed in a row, most recent last (check_failures)
         self.stalled = False       # the last model response went silent for STALL_SECONDS
+        self.context_text = None   # (instructions, working files) as the reply's first request sent them (build_request)
         self.lock = threading.RLock()
         self.cancelled = threading.Event()
         self.status = "running"
@@ -772,9 +773,16 @@ class Run:
         if self.parent is None:  # message_parent only reaches a parent whose reply started this one
             specs = [x for x in specs if x["function"]["name"] != "message_parent"]
         names = {x["function"]["name"] for x in specs}
-        system = [srv.instructions_prompt(fcfg), skills.prompt(srv.skills_root(), fcfg.get("skills") or [],
-                                                                "read_skill_file" in names, "run_command" in names)]
-        system.append(srv.working_files_prompt(fcfg, "write_file" in names and not self.plan))
+        # The project's instructions (AGENTS.md, instruction files, memory) and the plan and progress files are read once
+        # per reply: when the model changes them mid-reply, the start of every later request would change and Ollama's
+        # cache would be lost for the whole conversation (3 full re-reads in a 75-step test). The model knows what it
+        # wrote; subtasks it starts and the next reply read the files as they are then.
+        if self.context_text is None:
+            self.context_text = (srv.instructions_prompt(fcfg), srv.working_files_prompt(fcfg, "write_file" in names and not self.plan))
+        instructions, working = self.context_text
+        system = [instructions, skills.prompt(srv.skills_root(), fcfg.get("skills") or [],
+                                              "read_skill_file" in names, "run_command" in names)]
+        system.append(working)
         if specs:
             system.append(srv.tool_system_note(fcfg, specs, where))
         elif fcfg.get("parentId"):  # no tools (a wrap-up, or a model without tools): it's still a helper
@@ -1552,6 +1560,9 @@ class Run:
         if op == "console":
             return "Console messages (newest last):\n" + ("\n".join(result.get("messages") or []) or "(none)")
         if op == "eval":
+            if result.get("reloaded"):
+                return ("The page reloaded or moved to another address while the script ran (it is now %s), so the script's "
+                        "return value was lost. Run a new browser_eval to check the page as it is now." % (result.get("url") or "unknown"))
             if result.get("error"):
                 raise srv.ToolError("The script failed on %s: %s" % (result.get("url") or "the page", result["error"]))
             return "Result on %s:\n%s" % (result.get("url") or "the page", result.get("value", "null"))

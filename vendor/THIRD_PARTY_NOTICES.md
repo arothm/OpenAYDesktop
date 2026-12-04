@@ -24,3 +24,9 @@ The following unmodified minified distributions are bundled with Open AY Desktop
 - Copyright (c) 2017-2019, The xterm.js authors; (c) 2014-2016, SourceLair Private Company; (c) 2012-2013, Christopher Jeffrey.
 - License: MIT. See `LICENSES/xterm.txt` (the fit addon is by the same authors under the same license).
 - Used by the Terminal tab (`terminal.html`).
+
+## Tajawal (font), via Fontsource 5.3.0
+- Project: https://fonts.google.com/specimen/Tajawal (packaged by https://fontsource.org)
+- Copyright Google Inc., as stated in the upstream license file.
+- License: SIL Open Font License 1.1. See `LICENSES/tajawal-ofl.txt`.
+- The Arabic and Latin WOFF2 files for weights 400, 500, 700 and 800 are bundled unmodified.
