@@ -401,7 +401,7 @@ async function renderChanges() {
       const counts = f.status === "moved" ? `<span class="help">from ${esc(baseName(f.from))}</span>` : `<span class="a">+${f.added}</span><span class="d">−${f.removed}</span>`;
       const body = f.diff ? `<pre class="diff">${diffLines(f.diff.replace(/\n$/, ""))}</pre>` : "";
       const note = f.note ? `<div class="help change-note">${esc(f.note)}</div>` : "";
-      return `<details class="change"${open} data-path="${esc(f.path)}"><summary title="${esc(f.path)}">${ic("file", "sm")}<span class="cname">${esc(baseName(f.path))}</span><span class="cdir">${esc(f.path.slice(0, -baseName(f.path).length))}</span>${tag}${counts}</summary>${note}${body}</details>`;
+      return `<details class="change"${open} data-path="${esc(f.path)}"><summary title="${esc(f.path)}">${ic("file", "sm")}<span class="cname">${esc(baseName(f.path))}</span><span class="cdir">${esc(f.path.slice(0, -baseName(f.path).length).replace(/[\\/]+$/, ""))}</span>${tag}${counts}</summary>${note}${body}</details>`;
     }).join("");
   } catch (e) { if (seq === changes.seq) list.innerHTML = `<div class="empty-note">${esc(e.message)}</div>`; }
 }
