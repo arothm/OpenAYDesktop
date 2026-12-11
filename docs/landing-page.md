@@ -18,9 +18,7 @@ Then open http://localhost:8790.
 
 Any static host works: upload the contents of `site/`.
 
-- **GitHub Pages:** `.github/workflows/pages.yml` publishes this folder. Turn it on once in the repository's
-  Settings > Pages > Build and deployment > Source: **GitHub Actions**. After that, every push to `main` that changes
-  `site/` updates the page, at `https://arothm.github.io/OpenAYDesktop/`. A custom domain can be set on the same page.
+- **Your own server:** copy the contents of `site/` to the folder your domain serves. No server-side code is needed.
 - **Netlify or Cloudflare Pages:** create a site and drag the `site` folder in, or connect the repository with `site` as the
   publish directory and no build command.
 
