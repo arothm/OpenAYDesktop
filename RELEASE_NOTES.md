@@ -1,3 +1,15 @@
+# Open AY Desktop 1.22.5
+
+## Fixed
+- **Clearer tool names in chats.** The task list, the browser tools, background processes, the terminal, memory and messages between chats now show a plain name and icon (for example "Task list", "Checked page", "Started process") instead of internal names like `update_tasks`.
+- **The Changes panel** no longer shows a stray backslash before each file's folder.
+
+## Verification
+- 326 automated tests.
+- The packaged-app smoke test.
+
+---
+
 # Open AY Desktop 1.22.4
 
 ## Changed
